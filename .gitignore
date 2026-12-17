@@ -1,0 +1,32 @@
+# --- Секреты и локальные данные ---
+.env
+.env.*
+!.env.example
+bot_credentials.txt
+data/*
+!data/.gitkeep
+*.sqlite3
+*.sqlite3-*
+logs/
+*.log
+
+# --- Рабочие материалы (не для публикации) ---
+Проект АВО - мониторинг СМИ.txt
+источники.txt
+ключевые слова.txt
+~$*
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+.pydeps/
+.test-tmp/
+.pytest_cache/
+.pytest-tmp/
+pytest-cache-files-*/
+.tmp-smoke/
+
+# --- IDE ---
+.idea/
+.vscode/

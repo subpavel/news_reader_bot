@@ -1,0 +1,29 @@
+services:
+  bot:
+    build: .
+    image: news-reader-bot:latest
+    container_name: news-reader-bot
+    restart: unless-stopped
+
+    env_file:
+      - .env
+
+    environment:
+      CONFIG_PATH: /app/config/config.yaml
+      DATABASE_PATH: /app/data/bot.sqlite3
+      TZ: Europe/Moscow
+
+    volumes:
+      # Конфиг монтируем read-write: бот умеет править keywords.txt командами.
+      - ./config:/app/config
+      - ./data:/app/data
+
+    # Нужно, если прокси работает на хосте (Linux): host.docker.internal.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
