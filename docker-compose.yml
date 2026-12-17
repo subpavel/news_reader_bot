@@ -14,7 +14,7 @@ services:
       TZ: Europe/Moscow
 
     volumes:
-      # Конфиг монтируем read-write: бот умеет править keywords.txt командами.
+      # config — для правок config.yaml; data — файлы SQLite (база и WAL).
       - ./config:/app/config
       - ./data:/app/data
 

@@ -1,4 +1,4 @@
-﻿# Мониторинг рисков для облигационеров — Telegram-бот
+# Мониторинг рисков для облигационеров — Telegram-бот
 
 Бот следит за СМИ, Дзеном и Telegram, ищет упоминания по настраиваемым ключевым
 словам и присылает их в Telegram. Все найденные материалы сохраняются в базу,
@@ -73,19 +73,35 @@
 
 ## Быстрый старт
 
-Понадобятся: Python 3.12+ или Docker, токен бота от
-[@BotFather](https://t.me/BotFather).
+Есть два способа запуска — выберите один:
 
-### Docker (рекомендуется)
+| Вариант | Когда подходит | Запуск |
+|---|---|---|
+| **Обычный (Python)** | локальная разработка, отладка, свой компьютер | `run.bat` (Windows) / `./run.sh` (Linux, macOS) |
+| **Docker** | сервер, стабильная эксплуатация, изоляция | `docker compose up -d --build` |
 
-```bash
-cp .env.example .env          # вписать TG_BOT_TOKEN
-mkdir -p data
-docker compose up -d --build
-docker compose logs -f
+Понадобятся токен бота от [@BotFather](https://t.me/BotFather) и Python 3.12+
+(для обычного варианта) либо Docker Engine с плагином Compose (для Docker).
+
+### Вариант 1 — обычный запуск (Python)
+
+Скрипт сам создаст `.venv`, установит зависимости и запустит бота:
+
+Windows (командная строка или PowerShell):
+```bat
+run.bat
 ```
 
-### Локально
+Linux/macOS:
+```bash
+chmod +x run.sh
+./run.sh
+```
+
+При первом запуске скрипт создаст `.env` из `.env.example` и попросит вписать
+`TG_BOT_TOKEN` — заполните его и запустите скрипт снова.
+
+Вручную (то же самое, без скрипта):
 
 ```bash
 python -m venv .venv
@@ -96,7 +112,29 @@ cp .env.example .env             # вписать TG_BOT_TOKEN
 python -m bot
 ```
 
-### Первые шаги
+Логи идут в консоль, остановка — Ctrl+C. База создаётся в `data/bot.sqlite3`
+автоматически.
+
+### Вариант 2 — Docker (рекомендуется для сервера)
+
+```bash
+cp .env.example .env          # вписать TG_BOT_TOKEN
+mkdir -p data                 # каталог для SQLite
+docker compose up -d --build
+docker compose logs -f --tail=200
+```
+
+- Контейнер перезапускается сам (`restart: unless-stopped`).
+- База и конфиг лежат на хосте: `./data` и `./config`.
+- Остановить: `docker compose down` (данные останутся).
+- Обновить после `git pull`: `docker compose up -d --build`.
+- На Linux каталоги должны быть доступны пользователю контейнера (uid 10001):
+
+  ```bash
+  sudo chown -R 10001:10001 config data
+  ```
+
+### Первые шаги (для обоих вариантов)
 
 1. Откройте бота в Telegram и отправьте `/start` — чат подпишется на уведомления.
 2. Если `ADMIN_IDS` пуст, отправитель первого `/start` становится администратором;
@@ -104,7 +142,7 @@ python -m bot
 3. Для чата-источника (например, Good Bonds) добавьте бота в чат и сделайте
    администратором **или** отключите privacy mode в @BotFather (`/setprivacy` →
    Disable) — иначе бот не увидит обычные сообщения.
-4. Проверьте себя: `/status`, `/keywords`, `/digest`, `/search облигации`.
+4. Проверьте себя: `/status`, `/keywords`, `/digest`, `/search дефолт`.
 
 ## Команды бота
 
@@ -355,6 +393,8 @@ bot/
 └── sources/           адаптеры источников
 tests/                 pytest
 config/                config.yaml, keywords.txt (сид)
+run.sh, run.bat        локальный запуск (Linux/macOS и Windows)
+Dockerfile, docker-compose.yml   запуск в Docker
 ```
 
 ## Ограничения
