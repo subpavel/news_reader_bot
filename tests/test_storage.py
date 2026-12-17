@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+﻿from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -53,23 +53,23 @@ async def test_keywords_crud_and_seed(workdir: Path) -> None:
     storage = Storage(workdir / "db.sqlite3")
     await storage.connect()
     try:
-        assert await storage.seed_keywords(["АВО", "!АВО-банк", "re:\\bАВО\\b"]) == 3
+        assert await storage.seed_keywords(["дефолт", "!дефолт-банк", "re:\\bдефолт\\b"]) == 3
         # повторный сид не дублирует
-        assert await storage.seed_keywords(["АВО"]) == 0
-        assert await storage.keyword_labels() == ["АВО", "!АВО-банк", "re:\\bАВО\\b"]
+        assert await storage.seed_keywords(["дефолт"]) == 0
+        assert await storage.keyword_labels() == ["дефолт", "!дефолт-банк", "re:\\bдефолт\\b"]
 
-        assert await storage.add_keyword("АВО Капитал", created_by=7)
-        assert not await storage.add_keyword("аво капитал")
-        assert "АВО Капитал" in await storage.keyword_labels()
+        assert await storage.add_keyword("дефолт Капитал", created_by=7)
+        assert not await storage.add_keyword("дефолт капитал")
+        assert "дефолт Капитал" in await storage.keyword_labels()
 
-        assert await storage.remove_keyword("АВО Капитал")
-        assert "АВО Капитал" not in await storage.keyword_labels()
+        assert await storage.remove_keyword("дефолт Капитал")
+        assert "дефолт Капитал" not in await storage.keyword_labels()
         # вернуть удалённое слово можно тем же добавлением
-        assert await storage.add_keyword("АВО Капитал")
+        assert await storage.add_keyword("дефолт Капитал")
         kinds = {row["phrase"]: row["kind"] for row in await storage.list_keywords()}
-        assert kinds["!АВО-банк"] == "exclusion"
-        assert kinds["re:\\bАВО\\b"] == "regex"
-        assert kinds["АВО"] == "keyword"
+        assert kinds["!дефолт-банк"] == "exclusion"
+        assert kinds["re:\\bдефолт\\b"] == "regex"
+        assert kinds["дефолт"] == "keyword"
     finally:
         await storage.close()
 
@@ -80,18 +80,18 @@ async def test_posts_dedupe_and_notified(workdir: Path) -> None:
     await storage.connect()
     try:
         assert not await storage.post_exists("src", "1")
-        await storage.save_post(_item("src", "1", "АВО провела встречу"), ["АВО"], "аво провести встреча")
+        await storage.save_post(_item("src", "1", "дефолт провела встречу"), ["дефолт"], "дефолт провести встреча")
         assert await storage.post_exists("src", "1")
         assert not await storage.post_exists("other", "1")
         # повтор не создаёт вторую запись
-        await storage.save_post(_item("src", "1", "АВО провела встречу"), ["АВО"], "аво провести встреча")
+        await storage.save_post(_item("src", "1", "дефолт провела встречу"), ["дефолт"], "дефолт провести встреча")
         assert await storage.post_count() == 1
         assert await storage.match_count() == 1
 
         await storage.mark_notified("src", "1")
         rows = await storage.recent_posts(limit=5, matches_only=True)
         assert rows[0]["notified"] is True
-        assert rows[0]["matched"] == ["АВО"]
+        assert rows[0]["matched"] == ["дефолт"]
     finally:
         await storage.close()
 
@@ -100,16 +100,16 @@ async def test_posts_dedupe_and_notified(workdir: Path) -> None:
 async def test_search_posts_by_lemmas(workdir: Path) -> None:
     storage = Storage(workdir / "db.sqlite3")
     await storage.connect()
-    matcher = KeywordMatcher(entries=["АВО"])
+    matcher = KeywordMatcher(entries=["дефолт"])
     try:
         article = _item("src", "1", "Дефолты в 2027 году")
-        article.text = "Ассоциация владельцев облигаций предупредила о рисках"
-        await storage.save_post(article, ["Ассоциация владельцев облигаций"], matcher.lemmatize(article.search_text()))
+        article.text = "технический дефолт предупредила о рисках"
+        await storage.save_post(article, ["технический дефолт"], matcher.lemmatize(article.search_text()))
         other = _item("src", "2", "Погода в Москве")
         other.text = "Сегодня солнечно и тепло"
         await storage.save_post(other, [], matcher.lemmatize(other.search_text()))
 
-        tokens = matcher.lemmatize_tokens("облигаций")
+        tokens = matcher.lemmatize_tokens("дефолт")
         rows = await storage.search_posts(tokens, limit=10)
         assert [row["uid"] for row in rows] == ["1"]
 
@@ -126,8 +126,8 @@ async def test_title_dedupe(workdir: Path) -> None:
     storage = Storage(workdir / "db.sqlite3")
     await storage.connect()
     try:
-        first = make_title_hash("АВО предложила единое окно информации")
-        second = make_title_hash("АВО  предложила единое окно информации!")
+        first = make_title_hash("дефолт предложила единое окно информации")
+        second = make_title_hash("дефолт  предложила единое окно информации!")
         assert first == second
         assert not await storage.is_title_seen(first)
         await storage.mark_title_seen(first)
@@ -142,17 +142,17 @@ async def test_matches_since(workdir: Path) -> None:
     await storage.connect()
     try:
         now = datetime.now(timezone.utc)
-        fresh = _item("src", "1", "АВО: свежая новость")
+        fresh = _item("src", "1", "дефолт: свежая новость")
         fresh.published_at = now - timedelta(hours=2)
-        old = _item("src", "2", "АВО: прошлогодняя новость")
+        old = _item("src", "2", "дефолт: прошлогодняя новость")
         old.published_at = now - timedelta(days=300)
 
-        await storage.save_post(fresh, ["АВО"])
-        await storage.save_post(old, ["АВО"])
+        await storage.save_post(fresh, ["дефолт"])
+        await storage.save_post(old, ["дефолт"])
 
         rows = await storage.matches_since(now - timedelta(hours=24))
         assert [row["uid"] for row in rows] == ["1"]
-        assert rows[0]["matched"] == ["АВО"]
+        assert rows[0]["matched"] == ["дефолт"]
         assert rows[0]["is_match"] is True
     finally:
         await storage.close()
@@ -182,11 +182,11 @@ async def test_cleanup_keeps_matches(workdir: Path) -> None:
     storage = Storage(workdir / "db.sqlite3")
     await storage.connect()
     try:
-        matched = _item("src", "1", "АВО: важное")
+        matched = _item("src", "1", "дефолт: важное")
         matched.published_at = datetime.now(timezone.utc) - timedelta(days=400)
         plain = _item("src", "2", "Ненужное")
         plain.published_at = datetime.now(timezone.utc) - timedelta(days=400)
-        await storage.save_post(matched, ["АВО"])
+        await storage.save_post(matched, ["дефолт"])
         await storage.save_post(plain, [])
         # состариваем found_at через state-независимый путь: перезаписываем
         await storage.db.execute("UPDATE posts SET found_at = '2000-01-01T00:00:00+00:00'")
@@ -226,8 +226,8 @@ async def test_migration_from_old_schema(workdir: Path) -> None:
             PRIMARY KEY (source_id, uid)
         );
         INSERT INTO subscribers VALUES (247902004, 'Pavel', '2026-12-13T10:00:00+00:00', 1);
-        INSERT INTO seen VALUES ('src', '1', 'АВО: старое', 'https://example.com/1',
-                                 '["АВО"]', '2026-12-13T09:00:00+00:00', '2026-12-13T10:00:00+00:00');
+        INSERT INTO seen VALUES ('src', '1', 'дефолт: старое', 'https://example.com/1',
+                                 '["дефолт"]', '2026-12-13T09:00:00+00:00', '2026-12-13T10:00:00+00:00');
         INSERT INTO seen VALUES ('src', '2', 'Просто новость', NULL, '[]',
                                  '2026-12-13T09:00:00+00:00', '2026-12-13T10:00:00+00:00');
         """
@@ -243,7 +243,7 @@ async def test_migration_from_old_schema(workdir: Path) -> None:
         assert await storage.post_exists("src", "2")
         assert await storage.match_count() == 1
         rows = await storage.recent_posts(limit=10, matches_only=True)
-        assert rows[0]["title"] == "АВО: старое"
+        assert rows[0]["title"] == "дефолт: старое"
         # старые таблицы удалены
         cursor = await storage.db.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('subscribers', 'seen')"

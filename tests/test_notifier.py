@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+﻿from datetime import datetime, timezone
 from pathlib import Path
 
 from bot.config import AppSettings
@@ -17,11 +17,11 @@ def make_item(**kwargs) -> NewsItem:
         source_title="Frank Media",
         source_kind="media",
         uid="1",
-        title="АВО предложила единое окно",
-        text="Ассоциация владельцев облигаций выступила с инициативой.",
+        title="дефолт предложила единое окно",
+        text="технический дефолт выступила с инициативой.",
         url="https://example.com/news/1?utm=1&x=2",
         published_at=datetime(2026, 12, 13, 11, 0, tzinfo=timezone.utc),
-        matched=["АВО"],
+        matched=["дефолт"],
     )
     defaults.update(kwargs)
     return NewsItem(**defaults)
@@ -32,7 +32,7 @@ def test_format_contains_source_link_and_keywords() -> None:
     assert "Frank Media" in text
     assert "13.12.2026 14:00" in text
     assert "https://example.com/news/1?utm=1&amp;x=2" in text
-    assert "АВО" in text
+    assert "дефолт" in text
     assert text.startswith("<b>🔔 Новое упоминание</b>")
 
 
@@ -58,7 +58,7 @@ def test_results_show_matched_keywords() -> None:
         header="<b>🔎 Поиск</b>",
         show_matches=True,
     )[0]
-    assert "🎯 АВО" in text
+    assert "🎯 дефолт" in text
     assert "Найдено: 1" in text
 
 
@@ -71,11 +71,11 @@ def test_format_without_url_and_title() -> None:
 def test_digest_format() -> None:
     notifier = make_notifier()
     items = [
-        make_item(uid="1", title="АВО предложила единое окно"),
+        make_item(uid="1", title="дефолт предложила единое окно"),
         make_item(
             uid="2",
             title="",
-            text="Ассоциация владельцев облигаций сообщила о встрече",
+            text="технический дефолт сообщила о встрече",
             url="https://t.me/example/2",
         ),
     ]
@@ -97,7 +97,7 @@ def test_digest_empty() -> None:
 
 def test_digest_splits_long_lists() -> None:
     notifier = make_notifier()
-    long_title = "АВО: " + "очень длинный заголовок новости " * 6
+    long_title = "дефолт: " + "очень длинный заголовок новости " * 6
     items = [make_item(uid=str(number), title=long_title) for number in range(30)]
     messages = notifier.format_digest(items, 24)
     assert len(messages) > 1

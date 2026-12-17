@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+﻿from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -67,8 +67,8 @@ async def test_first_poll_is_silent_baseline(workdir: Path, keywords_file: Path)
         monitor = Monitor(settings, storage, matcher, notifier, [])
         source = SourceStub("src")
 
-        fresh = make_item(uid="1", title="АВО провела встречу", age_hours=2)
-        archived = make_item(uid="2", title="АВО: итоги года", age_hours=30)
+        fresh = make_item(uid="1", title="дефолт провела встречу", age_hours=2)
+        archived = make_item(uid="2", title="дефолт: итоги года", age_hours=30)
         irrelevant = make_item(uid="3", title="Погода в Москве", age_hours=1)
         await monitor._process_items(source, [fresh, archived, irrelevant])
 
@@ -77,7 +77,7 @@ async def test_first_poll_is_silent_baseline(workdir: Path, keywords_file: Path)
         assert await storage.post_exists("src", "2")
 
         # после базового снимка присылается только новый материал
-        new = make_item(uid="4", title="АВО: срочная новость", age_hours=0.2)
+        new = make_item(uid="4", title="дефолт: срочная новость", age_hours=0.2)
         await monitor._process_items(source, [fresh, archived, new])
         assert [item.uid for item in notifier.sent] == ["4"]
 
@@ -102,7 +102,7 @@ async def test_stale_material_is_not_notified(workdir: Path, keywords_file: Path
 
         await monitor._process_items(source, [make_item(uid="base", title="Разминка")])
         await monitor._process_items(
-            source, [make_item(uid="old", title="АВО: новость недельной давности", age_hours=160)]
+            source, [make_item(uid="old", title="дефолт: новость недельной давности", age_hours=160)]
         )
         assert notifier.sent == []
         assert await storage.post_exists("src", "old")
@@ -124,8 +124,8 @@ async def test_initial_backfill_sends_recent_history(
         notifier = FakeNotifier()
         monitor = Monitor(settings, storage, matcher, notifier, [])
 
-        fresh = make_item(uid="1", title="АВО провела встречу", age_hours=2)
-        archived = make_item(uid="2", title="АВО: итоги года", age_hours=30)
+        fresh = make_item(uid="1", title="дефолт провела встречу", age_hours=2)
+        archived = make_item(uid="2", title="дефолт: итоги года", age_hours=30)
         await monitor._process_items(SourceStub("src"), [fresh, archived])
         assert [item.uid for item in notifier.sent] == ["1"]
     finally:
@@ -142,7 +142,7 @@ async def test_title_dedupe_across_sources(workdir: Path, keywords_file: Path) -
         notifier = FakeNotifier()
         monitor = Monitor(settings, storage, matcher, notifier, [])
 
-        title = "АВО предложила единое окно информации на случай дефолта"
+        title = "дефолт предложила единое окно информации на случай дефолта"
         # первый опрос каждого источника — базовый, он молчит
         await monitor._process_items(
             SourceStub("first"), [make_item(source_id="first", uid="warm", title="Разминка")]
@@ -184,7 +184,7 @@ async def test_telegram_message_flow(workdir: Path, keywords_file: Path) -> None
             chat_id=-100123,
             chat_title="Good Bonds",
             message_id=10,
-            text="АВО готовит обращение в ЦБ",
+            text="дефолт готовит обращение в ЦБ",
             date=datetime.now(timezone.utc),
             username="GoodBonds",
         )
@@ -197,7 +197,7 @@ async def test_telegram_message_flow(workdir: Path, keywords_file: Path) -> None
             chat_id=-100123,
             chat_title="Good Bonds",
             message_id=10,
-            text="АВО готовит обращение в ЦБ",
+            text="дефолт готовит обращение в ЦБ",
             date=datetime.now(timezone.utc),
             username="GoodBonds",
         )
@@ -222,7 +222,7 @@ async def test_pause_blocks_notifications(workdir: Path, keywords_file: Path) ->
             chat_id=-100123,
             chat_title="Чат",
             message_id=1,
-            text="АВО",
+            text="дефолт",
             date=datetime.now(timezone.utc),
             username=None,
         )
@@ -272,14 +272,14 @@ async def test_collect_digest_uses_history(workdir: Path, keywords_file: Path) -
         matcher = KeywordMatcher(keywords_file)
         monitor = Monitor(settings, storage, matcher, FakeNotifier(), [])
 
-        fresh = make_item(uid="1", title="АВО: свежая новость", age_hours=2)
-        await storage.save_post(fresh, ["АВО"], search_text=matcher.lemmatize(fresh.search_text()))
-        old = make_item(uid="2", title="АВО: старое", age_hours=40)
-        await storage.save_post(old, ["АВО"], search_text=matcher.lemmatize(old.search_text()))
+        fresh = make_item(uid="1", title="дефолт: свежая новость", age_hours=2)
+        await storage.save_post(fresh, ["дефолт"], search_text=matcher.lemmatize(fresh.search_text()))
+        old = make_item(uid="2", title="дефолт: старое", age_hours=40)
+        await storage.save_post(old, ["дефолт"], search_text=matcher.lemmatize(old.search_text()))
 
         items = await monitor.collect_digest(24)
         assert [item.uid for item in items] == ["1"]
-        assert items[0].matched == ["АВО"]
+        assert items[0].matched == ["дефолт"]
         assert items[0].source_title == "Тест"
     finally:
         await storage.close()
@@ -301,7 +301,7 @@ async def test_process_stores_all_posts_for_search(
         await monitor._process_items(
             source,
             [
-                make_item(uid="m", title="АВО провела встречу", text="подробности"),
+                make_item(uid="m", title="дефолт провела встречу", text="подробности"),
                 make_item(uid="p", title="Погода в Москве", text="солнечно"),
             ],
         )
@@ -326,12 +326,12 @@ async def test_add_remove_keyword_updates_matcher(
         matcher = KeywordMatcher(entries=[])
         monitor = Monitor(settings, storage, matcher, FakeNotifier(), [])
 
-        assert await monitor.add_keyword("АВО Капитал", user_id=7)
-        assert "АВО Капитал" in matcher.labels()
-        assert await storage.keyword_labels() == ["АВО Капитал"]
+        assert await monitor.add_keyword("дефолт Капитал", user_id=7)
+        assert "дефолт Капитал" in matcher.labels()
+        assert await storage.keyword_labels() == ["дефолт Капитал"]
 
-        assert await monitor.remove_keyword("аво капитал")
-        assert "АВО Капитал" not in matcher.labels()
+        assert await monitor.remove_keyword("дефолт капитал")
+        assert "дефолт Капитал" not in matcher.labels()
         assert await storage.keyword_labels() == []
     finally:
         await storage.close()

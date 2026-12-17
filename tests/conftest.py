@@ -32,10 +32,11 @@ def keywords_file(workdir: Path) -> Path:
     path = workdir / "keywords.txt"
     path.write_text(
         "# тестовый набор\n"
-        "АВО\n"
-        "Ассоциация владельцев облигаций\n"
-        "ассоциация инвесторов АВО\n"
-        "!АВО-банк\n",
+        "дефолт\n"
+        "ФНС\n"
+        "арест\n"
+        "технический дефолт\n"
+        "!арест имущества\n",
         encoding="utf-8",
     )
     return path

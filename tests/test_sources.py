@@ -20,9 +20,9 @@ RSS_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0"><channel>
 <title>Тестовая лента</title>
 <item>
-  <title>АВО провела круглый стол</title>
+  <title>дефолт провела круглый стол</title>
   <link>https://example.com/news/1</link>
-  <description>&lt;p&gt;Ассоциация владельцев облигаций собрала экспертов.&lt;/p&gt;</description>
+  <description>&lt;p&gt;технический дефолт собрала экспертов.&lt;/p&gt;</description>
   <pubDate>Sat, 12 Dec 2026 10:00:00 +0300</pubDate>
   <guid>https://example.com/news/1</guid>
 </item>
@@ -41,15 +41,15 @@ def test_rss_item_parsing(workdir: Path) -> None:
     assert item is not None
     assert item.uid == "https://example.com/news/1"
     assert item.url == "https://example.com/news/1"
-    assert "Ассоциация владельцев облигаций" in item.text
+    assert "технический дефолт" in item.text
     assert item.published_at is not None
     assert item.published_at.tzinfo is timezone.utc
-    assert "АВО провела круглый стол" in item.title
+    assert "дефолт провела круглый стол" in item.title
 
 
 def test_google_news_query_from_keywords(workdir: Path) -> None:
     keywords = workdir / "kw.txt"
-    keywords.write_text("АВО\nАссоциация владельцев облигаций\n", encoding="utf-8")
+    keywords.write_text("дефолт\nтехнический дефолт\n", encoding="utf-8")
     settings = make_settings(keywords)
     matcher = KeywordMatcher(keywords)
     source = GoogleNewsSource(
@@ -57,13 +57,13 @@ def test_google_news_query_from_keywords(workdir: Path) -> None:
     )
     url = source.build_url()
     assert "news.google.com/rss/search" in url
-    assert "%D0%90%D0%92%D0%9E" in url  # «АВО» в urlencode
+    assert "%D0%B4%D0%B5%D1%84%D0%BE%D0%BB%D1%82" in url  # «дефолт» в urlencode
     assert "when%3A7d" in url
 
 
 def test_dzen_query_uses_site_filter(workdir: Path) -> None:
     keywords = workdir / "kw.txt"
-    keywords.write_text("АВО\n", encoding="utf-8")
+    keywords.write_text("дефолт\n", encoding="utf-8")
     settings = make_settings(keywords)
     matcher = KeywordMatcher(keywords)
     source = DzenSource(SourceConfig(id="dzen", type="dzen"), settings, matcher=matcher)
@@ -79,7 +79,7 @@ def test_google_news_title_suffix_stripped(workdir: Path) -> None:
     )
     feed = feedparser.parse(
         """<?xml version="1.0"?><rss><channel><item>
-        <title>АВО выступила против аудита - Frank Media</title>
+        <title>дефолт выступила против аудита - Frank Media</title>
         <link>https://news.google.com/rss/articles/xyz</link>
         <source url="https://frankmedia.ru">Frank Media</source>
         <pubDate>Sat, 12 Dec 2026 10:00:00 GMT</pubDate>
@@ -87,13 +87,13 @@ def test_google_news_title_suffix_stripped(workdir: Path) -> None:
     )
     item = source._to_google_item(feed.entries[0])
     assert item is not None
-    assert item.title == "АВО выступила против аудита"
+    assert item.title == "дефолт выступила против аудита"
     assert item.source_title == "Google News: Frank Media"
 
 
 POST_HTML = """
 <div class="tgme_widget_message" data-post="marythebond/5598">
-  <div class="tgme_widget_message_text js-message_text">АВО провела встречу<br/>с Минфином</div>
+  <div class="tgme_widget_message_text js-message_text">дефолт провела встречу<br/>с Минфином</div>
   <a class="tgme_widget_message_date" href="https://t.me/marythebond/5598">
     <time datetime="2026-12-12T20:00:00+00:00"></time>
   </a>
@@ -113,7 +113,7 @@ def test_telegram_web_post_parsing(workdir: Path) -> None:
     assert item is not None
     assert item.uid == "marythebond/5598"
     assert item.url == "https://t.me/marythebond/5598"
-    assert "АВО провела встречу" in item.text
+    assert "дефолт провела встречу" in item.text
     assert item.published_at is not None
 
 
