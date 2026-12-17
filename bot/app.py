@@ -185,7 +185,7 @@ async def run(settings: AppSettings) -> None:
     try:
         await dispatcher.start_polling(
             bot,
-            allowed_updates=["message", "channel_post"],
+            allowed_updates=["message", "channel_post", "callback_query"],
         )
     except TelegramUnauthorizedError as exc:
         raise SystemExit(
