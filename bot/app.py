@@ -15,24 +15,23 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand
 
 from .config import AppSettings
-from .handlers import BotContext, UserTracker, build_router, telegram_sources
+from .handlers import BotContext, UserTracker, build_router
 from .keywords import KeywordMatcher, read_keyword_lines
 from .monitor import Monitor
 from .notifier import Notifier
-from .sources import TelegramSource, build_sources
+from .sources import TelegramSource
 from .storage import Storage
 
 logger = logging.getLogger(__name__)
 
 BOT_COMMANDS = [
-    BotCommand(command="start", description="Подписаться на уведомления"),
+    BotCommand(command="start", description="Начать и получить настройки по умолчанию"),
     BotCommand(command="digest", description="Упоминания за сутки"),
-    BotCommand(command="search", description="Поиск по сохранённым постам"),
+    BotCommand(command="search", description="Поиск по моим постам"),
     BotCommand(command="mentions", description="Последние упоминания"),
-    BotCommand(command="status", description="Состояние мониторинга"),
-    BotCommand(command="keywords", description="Ключевые слова и удаление"),
-    BotCommand(command="sources", description="Источники"),
-    BotCommand(command="check", description="Проверить источники сейчас"),
+    BotCommand(command="keywords", description="Мои ключевые слова"),
+    BotCommand(command="sources", description="Мои источники"),
+    BotCommand(command="status", description="Моё состояние мониторинга"),
     BotCommand(command="help", description="Все команды"),
 ]
 
@@ -50,22 +49,27 @@ def build_bot(settings: AppSettings) -> Bot:
 
 
 async def check_telegram_sources(
-    bot: Bot, monitors: list[TelegramSource], settings: AppSettings
+    bot: Bot, instances: list[tuple[int, TelegramSource]]
 ) -> None:
-    """Проверяет, что бот видит настроенные Telegram-источники."""
-    for source in monitors:
+    """Проверяет, что бот видит настроенные Telegram-чаты/каналы."""
+    checked: set[int] = set()
+    for user_id, source in instances:
         reference = source.cfg.chat_id or f"@{source.cfg.username}"
         try:
             chat = await bot.get_chat(reference)
         except Exception as exc:
             logger.warning(
-                "Источник %s: не удалось найти чат %s (%s). "
+                "Источник %s (пользователь %s): не удалось найти чат %s (%s). "
                 "Добавьте бота в чат или проверьте chat_id.",
                 source.id,
+                user_id,
                 reference,
                 exc,
             )
             continue
+        if chat.id in checked:
+            continue
+        checked.add(chat.id)
         try:
             member = await bot.get_chat_member(chat.id, bot.id)
             status = member.status
@@ -109,34 +113,27 @@ async def run(settings: AppSettings) -> None:
     storage = Storage(settings.database_file)
     await storage.connect()
 
-    # Ключевые слова живут в базе. Файл — только стартовое наполнение пустой базы.
-    seed_lines = read_keyword_lines(settings.keywords_path)
-    seeded = await storage.seed_keywords(seed_lines)
-    if seeded:
-        logger.info(
-            "Ключевые слова импортированы из %s: %d", settings.keywords_path, seeded
-        )
+    bot = build_bot(settings)
+    notifier = Notifier(bot, storage, settings)
+    monitor = Monitor(settings, storage, notifier)
 
-    matcher = KeywordMatcher(
-        entries=await storage.keyword_labels(),
+    # Тем, кто уже в базе, выдаём дефолтные слова и источники (если ещё не выданы).
+    await monitor.seed_all_defaults()
+
+    lemmatizer = KeywordMatcher(
+        entries=read_keyword_lines(settings.keywords_path),
         morphology=settings.keywords.morphology,
         min_token_length=settings.keywords.min_token_length,
         max_text_chars=settings.keywords.max_text_chars,
         case_sensitive_acronyms=settings.keywords.case_sensitive_acronyms,
     )
-    backfilled = await storage.backfill_search_text(matcher.lemmatize)
+    backfilled = await storage.backfill_search_text(lemmatizer.lemmatize)
     if backfilled:
         logger.info("Поисковый индекс заполнен для %d постов", backfilled)
 
-    sources = build_sources(settings, matcher)
-
-    bot = build_bot(settings)
-    notifier = Notifier(bot, storage, settings)
-    monitor = Monitor(settings, storage, matcher, notifier, sources)
     ctx = BotContext(
         settings=settings,
         storage=storage,
-        matcher=matcher,
         monitor=monitor,
         notifier=notifier,
         bot=bot,
@@ -145,7 +142,7 @@ async def run(settings: AppSettings) -> None:
 
     dispatcher = Dispatcher(storage=MemoryStorage())
     router = build_router(ctx)
-    tracker = UserTracker(storage)
+    tracker = UserTracker(storage, monitor)
     router.message.outer_middleware(tracker)
     router.callback_query.outer_middleware(tracker)
     dispatcher.include_router(router)
@@ -157,7 +154,14 @@ async def run(settings: AppSettings) -> None:
         logger.info("Бот @%s запущен", me.username)
         await bot.set_my_commands(BOT_COMMANDS)
         await monitor.start()
-        await check_telegram_sources(bot, telegram_sources(sources), settings)
+        await check_telegram_sources(
+            bot,
+            [
+                (instance.user_id, instance.source)
+                for instance in monitor.telegram_instances()
+                if isinstance(instance.source, TelegramSource)
+            ],
+        )
         cleanup_task = asyncio.create_task(
             _cleanup_loop(storage, settings.dedupe_ttl_days), name="cleanup"
         )

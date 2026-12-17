@@ -1,4 +1,4 @@
-"""Команды бота и обработка сообщений из отслеживаемых чатов."""
+"""Команды бота и обработка сообщений. У каждого пользователя свои слова и источники."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import html
 import logging
 import math
 import time
+import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -23,19 +24,20 @@ from aiogram.types import (
     TelegramObject,
 )
 
-from .config import AppSettings, ConfigError, decode_text
+from .config import AppSettings, ConfigError, SourceConfig, decode_text
 from .importer import import_keywords, import_sources
 from .keywords import KeywordMatcher
 from .models import NewsItem
 from .monitor import Monitor
 from .notifier import Notifier
-from .sources import BaseSource, TelegramSource, find_telegram_source, message_text
+from .sources import message_text
 from .storage import Storage, utcnow
 
 logger = logging.getLogger(__name__)
 
 MAX_REPLY = 3500
 KEYWORDS_PER_PAGE = 6
+SOURCES_PER_PAGE = 5
 DIGEST_COOLDOWN_SEC = 30
 MAX_KEYWORD_LEN = 200
 SEARCH_LIMIT = 10
@@ -46,7 +48,6 @@ MAX_IMPORT_FILE_BYTES = 512 * 1024
 class BotContext:
     settings: AppSettings
     storage: Storage
-    matcher: KeywordMatcher
     monitor: Monitor
     notifier: Notifier
     bot: Bot
@@ -62,11 +63,16 @@ class ImportStates(StatesGroup):
     sources = State()
 
 
-class UserTracker(BaseMiddleware):
-    """Сохраняет в БД сведения о пользователях, которые пишут боту."""
+class SourceStates(StatesGroup):
+    adding = State()
 
-    def __init__(self, storage: Storage) -> None:
+
+class UserTracker(BaseMiddleware):
+    """Сохраняет пользователя и выдаёт ему дефолтные слова/источники при первом событии."""
+
+    def __init__(self, storage: Storage, monitor: Monitor) -> None:
         self.storage = storage
+        self.monitor = monitor
 
     async def __call__(
         self,
@@ -75,14 +81,18 @@ class UserTracker(BaseMiddleware):
         data: dict[str, Any],
     ) -> Any:
         user = getattr(event, "from_user", None)
-        # Отрицательные id — это каналы, их в пользователи не записываем.
+        # Отрицательные id — каналы, их в пользователи не записываем.
         if user is not None and int(getattr(user, "id", 0)) > 0:
             try:
                 await self.storage.touch_user(
                     user.id, user.username, user.first_name, user.last_name
                 )
-            except Exception:  # pragma: no cover - статистика не должна ломать обработку
+            except Exception:  # pragma: no cover
                 logger.exception("Не удалось сохранить пользователя %s", getattr(user, "id", "?"))
+            try:
+                await self.monitor.ensure_user_defaults(int(user.id))
+            except Exception:  # pragma: no cover
+                logger.exception("Не удалось выдать дефолты пользователю %s", user.id)
         return await handler(event, data)
 
 
@@ -126,57 +136,98 @@ def _fmt_date(value: datetime | None, timezone_name: str = "Europe/Moscow") -> s
     return value.astimezone(get_timezone(timezone_name)).strftime("%d.%m.%Y %H:%M")
 
 
-def _keyword_hash(label: str) -> str:
-    return hashlib.sha1(label.encode("utf-8")).hexdigest()[:10]
+def _hash_label(value: str) -> str:
+    return hashlib.sha1(value.encode("utf-8")).hexdigest()[:10]
 
 
 def _shorten(text: str, limit: int = 40) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def _uid(event: Message | CallbackQuery) -> int | None:
+    user = getattr(event, "from_user", None)
+    if user is None:
+        return None
+    user_id = int(getattr(user, "id", 0))
+    return user_id if user_id > 0 else None
+
+
+def _source_details(cfg: SourceConfig) -> str:
+    if cfg.type == "rss":
+        return cfg.url or ""
+    if cfg.type in {"google_news", "dzen"}:
+        return cfg.query or ""
+    if cfg.type == "telegram_web":
+        return f"@{cfg.username}" if cfg.username else ""
+    if cfg.type == "telegram":
+        return cfg.chat_id or (f"@{cfg.username}" if cfg.username else "")
+    return ""
+
+
+def parse_source_argument(argument: str) -> SourceConfig:
+    """Быстрое добавление источника: RSS-URL или публичный Telegram-канал."""
+    value = argument.strip()
+    if not value:
+        raise ValueError("пустая строка")
+    lowered = value.lower()
+
+    if lowered.startswith("@"):
+        username = value[1:].strip().strip("/")
+        if not username:
+            raise ValueError("не указан username канала")
+        return SourceConfig(
+            id=f"tg-{_hash_label(username.lower())}",
+            type="telegram_web",
+            title=f"Telegram @{username}",
+            username=username,
+            interval_sec=300,
+        )
+
+    if "t.me/" in lowered:
+        tail = value[lowered.index("t.me/") + len("t.me/"):]
+        tail = tail.split("?", 1)[0].strip("/")
+        if tail.startswith("s/"):
+            tail = tail[2:]
+        username = tail.lstrip("@")
+        if not username or "/" in username:
+            raise ValueError("укажите ссылку вида t.me/<канал> или @username")
+        return SourceConfig(
+            id=f"tg-{_hash_label(username.lower())}",
+            type="telegram_web",
+            title=f"Telegram @{username}",
+            username=username,
+            interval_sec=300,
+        )
+
+    if lowered.startswith(("http://", "https://")):
+        host = urllib.parse.urlparse(value).netloc or "RSS"
+        return SourceConfig(
+            id=f"rss-{_hash_label(value)}",
+            type="rss",
+            title=host.removeprefix("www."),
+            url=value,
+            interval_sec=600,
+        )
+
+    raise ValueError("укажите URL RSS-ленты, ссылку t.me/... или @username канала")
+
+
 def build_router(ctx: BotContext) -> Router:
     router = Router(name="commands")
     digest_cooldown: dict[int, float] = {}
 
-    async def is_admin(user_id: int | None) -> bool:
-        if user_id is None:
-            return False
-        if user_id in ctx.settings.admin_ids:
-            return True
-        if not ctx.settings.admin_ids:
-            owner = await ctx.storage.get_state("owner_id")
-            if owner is None:
-                await ctx.storage.set_state("owner_id", str(user_id))
-                return True
-            return owner == str(user_id)
-        return False
-
-    async def require_admin(message: Message) -> bool:
-        user_id = message.from_user.id if message.from_user else None
-        if await is_admin(user_id):
-            return True
-        await message.answer("⛔ Команда доступна только администратору бота.")
-        return False
-
-    async def require_admin_callback(callback: CallbackQuery) -> bool:
-        user_id = callback.from_user.id if callback.from_user else None
-        if await is_admin(user_id):
-            return True
-        await callback.answer("⛔ Только администратор может менять ключевые слова.", show_alert=True)
-        return False
-
-    # --- ключевые слова: представление и кнопки -----------------------
-
-    def keyword_view(page: int = 0) -> tuple[str, InlineKeyboardMarkup]:
-        labels = ctx.matcher.labels()
-        exclusions = ctx.matcher.exclusion_labels()
+    async def keyword_view(
+        matcher: KeywordMatcher, page: int = 0
+    ) -> tuple[str, InlineKeyboardMarkup]:
+        labels = matcher.labels()
+        exclusions = matcher.exclusion_labels()
         total = len(labels)
         pages = max(1, math.ceil(total / KEYWORDS_PER_PAGE))
         page = max(0, min(page, pages - 1))
         start = page * KEYWORDS_PER_PAGE
         current = labels[start : start + KEYWORDS_PER_PAGE]
 
-        header = f"<b>Ключевые слова</b> — {total}"
+        header = f"<b>Мои ключевые слова</b> — {total}"
         if pages > 1:
             header += f" (стр. {page + 1}/{pages})"
         lines = [header, ""]
@@ -195,7 +246,7 @@ def build_router(ctx: BotContext) -> Router:
                 [
                     InlineKeyboardButton(
                         text=f"❌ {number}. {_shorten(label)}",
-                        callback_data=f"kw:del:{_keyword_hash(label)}",
+                        callback_data=f"kw:del:{_hash_label(label)}",
                     )
                 ]
             )
@@ -205,7 +256,7 @@ def build_router(ctx: BotContext) -> Router:
                 [
                     InlineKeyboardButton(
                         text=f"❌ {_shorten(stored)}",
-                        callback_data=f"kw:del:{_keyword_hash(stored)}",
+                        callback_data=f"kw:del:{_hash_label(stored)}",
                     )
                 ]
             )
@@ -221,31 +272,96 @@ def build_router(ctx: BotContext) -> Router:
         )
         return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
 
+    async def source_view(
+        user_id: int, page: int = 0
+    ) -> tuple[str, InlineKeyboardMarkup]:
+        sources = await ctx.storage.user_sources(user_id)
+        total = len(sources)
+        pages = max(1, math.ceil(total / SOURCES_PER_PAGE))
+        page = max(0, min(page, pages - 1))
+        start = page * SOURCES_PER_PAGE
+        current = sources[start : start + SOURCES_PER_PAGE]
+
+        header = f"<b>Мои источники</b> — {total}"
+        if pages > 1:
+            header += f" (стр. {page + 1}/{pages})"
+        lines = [header, ""]
+        if total == 0:
+            lines.append("Источников нет — добавьте кнопкой ниже или командой /import_sources.")
+        for number, cfg in enumerate(current, start=start + 1):
+            lines.append(
+                f"{number}. <b>{html.escape(cfg.title or cfg.id)}</b> — {cfg.type}, "
+                f"раз в {ctx.settings.source_interval(cfg)} с\n"
+                f"   <i>{html.escape(_source_details(cfg) or cfg.id)}</i>"
+            )
+        lines += ["", "<i>Нажмите на источник, чтобы удалить его.</i>"]
+
+        rows: list[list[InlineKeyboardButton]] = []
+        for number, cfg in enumerate(current, start=start + 1):
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text=f"❌ {number}. {_shorten(cfg.title or cfg.id)}",
+                        callback_data=f"src:del:{_hash_label(cfg.id)}",
+                    )
+                ]
+            )
+        nav: list[InlineKeyboardButton] = []
+        if page > 0:
+            nav.append(InlineKeyboardButton(text="◀️", callback_data=f"src:page:{page - 1}"))
+        if page < pages - 1:
+            nav.append(InlineKeyboardButton(text="▶️", callback_data=f"src:page:{page + 1}"))
+        if nav:
+            rows.append(nav)
+        rows.append(
+            [InlineKeyboardButton(text="➕ Добавить источник", callback_data="src:add")]
+        )
+        return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
+
     def cancel_keyboard() -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup(
             inline_keyboard=[[InlineKeyboardButton(text="Отмена", callback_data="kw:cancel")]]
         )
 
-    async def add_keyword_reply(message: Message, phrase: str) -> None:
+    async def add_keyword_reply(message: Message, user_id: int, phrase: str) -> None:
         phrase = " ".join(phrase.split())
         if len(phrase) > MAX_KEYWORD_LEN:
             await message.answer(
                 f"Слишком длинная фраза ({len(phrase)} симв.), максимум {MAX_KEYWORD_LEN}."
             )
             return
-        user_id = message.from_user.id if message.from_user else None
-        if await ctx.monitor.add_keyword(phrase, user_id=user_id):
+        if await ctx.monitor.add_keyword(user_id, phrase):
+            matcher = await ctx.monitor.matcher_for(user_id)
             await message.answer(
                 f"✅ Добавлено: <b>{html.escape(phrase)}</b>\n"
-                f"Всего слов: {len(ctx.matcher.labels())}.\n\n"
+                f"Всего слов: {len(matcher.labels())}.\n\n"
                 "Посмотреть и удалить: /keywords",
-                reply_markup=keyword_view(0)[1],
+                reply_markup=(await keyword_view(matcher, 0))[1],
             )
         else:
             await message.answer(
                 f"ℹ️ Такое слово уже есть: <b>{html.escape(phrase)}</b>\n"
                 "Список: /keywords"
             )
+
+    async def add_source_reply(message: Message, user_id: int, argument: str) -> None:
+        try:
+            cfg = parse_source_argument(argument)
+        except ValueError as exc:
+            await message.answer(
+                f"Не понял: {html.escape(str(exc)[:200])}.\n\n"
+                "Пришлите URL RSS-ленты или @username / t.me/канал."
+            )
+            return
+        except Exception as exc:  # pragma: no cover - валидация SourceConfig
+            await message.answer(f"Не получилось: {html.escape(str(exc)[:200])}")
+            return
+        await ctx.storage.add_user_source(user_id, cfg)
+        await ctx.monitor.reload_user_sources(user_id)
+        await message.answer(
+            f"✅ Источник добавлен: <b>{html.escape(cfg.title or cfg.id)}</b> "
+            f"({cfg.type}).\nСписок: /sources"
+        )
 
     # --- добавление слова текстом (FSM) -------------------------------
 
@@ -256,16 +372,15 @@ def build_router(ctx: BotContext) -> Router:
             await state.clear()
             await message.answer("Добавление отменено.")
             return
-        user_id = message.from_user.id if message.from_user else None
-        if not await is_admin(user_id):
+        user_id = _uid(message)
+        if user_id is None:
             await state.clear()
-            await message.answer("⛔ Только администратор может менять ключевые слова.")
             return
         if not text:
             await message.answer("Пустая фраза. Пришлите текст или /cancel.")
             return
         await state.clear()
-        await add_keyword_reply(message, text)
+        await add_keyword_reply(message, user_id, text)
 
     # --- импорт файлов (FSM) -------------------------------------------
 
@@ -289,9 +404,9 @@ def build_router(ctx: BotContext) -> Router:
     async def process_import_keywords_document(
         message: Message, state: FSMContext
     ) -> None:
-        if not await is_admin(message.from_user.id if message.from_user else None):
+        user_id = _uid(message)
+        if user_id is None:
             await state.clear()
-            await message.answer("⛔ Только администратор может импортировать ключевые слова.")
             return
         state_data = await state.get_data()
         text = await _download_text(message)
@@ -299,7 +414,7 @@ def build_router(ctx: BotContext) -> Router:
             return
         try:
             result = await import_keywords(
-                ctx.storage, text, replace=bool(state_data.get("replace"))
+                ctx.storage, user_id, text, replace=bool(state_data.get("replace"))
             )
         except Exception as exc:  # pragma: no cover
             logger.exception("Ошибка импорта ключевых слов")
@@ -307,8 +422,9 @@ def build_router(ctx: BotContext) -> Router:
             await message.answer(f"Не удалось импортировать: {html.escape(str(exc)[:200])}")
             return
         await state.clear()
-        await ctx.monitor.reload_keywords()
-        total = len(ctx.matcher.labels()) + len(ctx.matcher.exclusion_labels())
+        await ctx.monitor.reload_keywords(user_id)
+        matcher = await ctx.monitor.matcher_for(user_id)
+        total = len(matcher.labels()) + len(matcher.exclusion_labels())
         await message.answer(
             f"✅ Импорт ключевых слов: {result.keywords_summary()}.\n"
             f"Всего активно: {total}.\nСписок: /keywords"
@@ -327,17 +443,17 @@ def build_router(ctx: BotContext) -> Router:
 
     @router.message(ImportStates.sources, F.document)
     async def process_import_sources_document(message: Message, state: FSMContext) -> None:
-        if not await is_admin(message.from_user.id if message.from_user else None):
+        user_id = _uid(message)
+        if user_id is None:
             await state.clear()
-            await message.answer("⛔ Только администратор может импортировать источники.")
             return
         state_data = await state.get_data()
         text = await _download_text(message)
         if text is None:
             return
         try:
-            result = import_sources(
-                ctx.settings, text, replace=bool(state_data.get("replace"))
+            result = await import_sources(
+                ctx.storage, user_id, text, replace=bool(state_data.get("replace"))
             )
         except ConfigError as exc:
             await state.clear()
@@ -346,13 +462,13 @@ def build_router(ctx: BotContext) -> Router:
         except Exception as exc:  # pragma: no cover
             logger.exception("Ошибка импорта источников")
             await state.clear()
-            await message.answer(f"Не удалось импортировать: {html.escape(str(exc)[:200])}")
+            await message.answer(f"Не удалось импортировать: {html.escape(str(exc)[:500])}")
             return
         await state.clear()
+        await ctx.monitor.reload_user_sources(user_id)
         await message.answer(
             f"✅ Источники: {result.sources_summary()}.\n"
-            f"Файл: <code>{html.escape(str(ctx.settings.sources_file_path))}</code>\n\n"
-            "Чтобы изменения применились, перезапустите бота."
+            "Изменения уже применены. Список: /sources"
         )
 
     @router.message(ImportStates.sources)
@@ -366,75 +482,87 @@ def build_router(ctx: BotContext) -> Router:
                 "Начать заново: /import_sources"
             )
 
+    # --- добавление источника текстом (FSM) --------------------------
+
+    @router.message(SourceStates.adding, F.text)
+    async def process_new_source(message: Message, state: FSMContext) -> None:
+        text = (message.text or "").strip()
+        if text.startswith("/"):
+            await state.clear()
+            await message.answer("Добавление источника отменено.")
+            return
+        user_id = _uid(message)
+        if user_id is None:
+            await state.clear()
+            return
+        await state.clear()
+        await add_source_reply(message, user_id, text)
+
     # --- базовые команды ---------------------------------------------
 
     @router.message(CommandStart())
     async def cmd_start(message: Message) -> None:
-        chat = message.chat
-        user_id = message.from_user.id if message.from_user else None
-        added = await ctx.storage.add_subscriber(
-            chat.id,
-            chat.title or chat.full_name or "",
-            chat_type=chat.type,
-            added_by=user_id,
-        )
-        if user_id and not ctx.settings.admin_ids:
-            owner = await ctx.storage.get_state("owner_id")
-            if owner is None:
-                await ctx.storage.set_state("owner_id", str(user_id))
-
+        user_id = _uid(message)
+        if user_id is None:
+            return
+        stats = await ctx.storage.stats(user_id)
         text = (
             "👋 <b>Мониторинг рисков для облигационеров</b>\n\n"
-            "Бот следит за СМИ, Дзеном и Telegram и присылает сообщения "
-            "об упоминаниях ключевых слов: дефолт, ФНС, арест и других.\n\n"
+            "Все настройки личные: у каждого пользователя свои ключевые слова и "
+            "источники. Уведомления приходят только вам.\n\n"
+            f"Сейчас у вас: слов — {stats['keywords']}, источников — {stats['sources']}.\n\n"
         )
-        if added:
-            text += "✅ Этот чат подписан на уведомления.\n\n"
-        else:
-            text += "✅ Этот чат уже подписан на уведомления.\n\n"
-        text += "Команды: /help"
+        if message.chat.type != "private":
+            text += (
+                "Уведомления приходят в личные сообщения с ботом. "
+                "Откройте бота и отправьте /start в личном чате.\n\n"
+            )
+        text += "Настроить: /keywords — слова, /sources — источники.\nКоманды: /help"
         await message.answer(text)
 
     @router.message(Command("help"))
     async def cmd_help(message: Message) -> None:
         await message.answer(
-            "<b>Команды</b>\n"
-            "/start — подписать чат на уведомления\n"
-            "/stop — отписаться\n"
+            "<b>Команды (всё настраивается лично)</b>\n"
+            "/start — начать и получить настройки по умолчанию\n"
+            "/help — этот список\n"
             "/status — состояние мониторинга и базы\n"
-            "/digest — упоминания за сутки (можно /digest 12)\n"
+            "/digest [часы] — упоминания за сутки (можно /digest 12)\n"
             "/search &lt;текст&gt; — поиск по сохранённым постам\n"
             "/mentions [текст] — последние упоминания\n"
-            "/keywords — список слов и кнопки удаления\n"
+            "/keywords — мои слова и кнопки удаления\n"
             "/add_keyword — добавить слово (спросит фразу)\n"
             "/del_keyword — удалить слово кнопкой или номером\n"
-            "/sources — список источников\n"
-            "/id — идентификаторы чата и пользователя\n"
-            "/check — внеочередная проверка источников\n"
+            "/import_keywords [replace] — импорт слов из .txt\n"
+            "/sources — мои источники и кнопки удаления\n"
+            "/add_source — добавить RSS или Telegram-канал\n"
+            "/import_sources [replace] — импорт источников из .yaml\n"
+            "/check — проверить мои источники сейчас\n"
             "/test &lt;текст&gt; — проверить текст на совпадения\n"
-            "/demo — прислать пример уведомления\n"
-            "/import_keywords — импорт слов из .txt (админ)\n"
-            "/import_sources — импорт источников из .yaml (админ)\n"
-            "/reload — перечитать ключевые слова из базы\n"
-            "/pause — приостановить уведомления\n"
-            "/resume — возобновить уведомления\n"
+            "/demo — пример уведомления\n"
+            "/pause — пауза уведомлений\n"
+            "/resume — возобновить\n"
+            "/stop — остановить уведомления (то же, что /pause)\n"
+            "/reload — перечитать мои слова и источники из базы\n"
+            "/id — мои идентификаторы\n"
             "/cancel — отменить ввод"
         )
 
     @router.message(Command("stop"))
     async def cmd_stop(message: Message) -> None:
-        removed = await ctx.storage.remove_subscriber(message.chat.id)
-        await message.answer(
-            "🔕 Чат отписан от уведомлений." if removed else "Чат и так не был подписан."
-        )
+        user_id = _uid(message)
+        if user_id is None:
+            return
+        await ctx.monitor.set_paused(user_id, True)
+        await message.answer("⏸ Уведомления остановлены. Включить снова: /resume")
 
     @router.message(Command("id"))
     async def cmd_id(message: Message) -> None:
-        user_id = message.from_user.id if message.from_user else "—"
+        user_id = _uid(message) or "—"
         await message.answer(
+            f"user_id: <code>{user_id}</code>\n"
             f"chat_id: <code>{message.chat.id}</code>\n"
-            f"тип чата: {message.chat.type}\n"
-            f"user_id: <code>{user_id}</code>"
+            f"тип чата: {message.chat.type}"
         )
 
     @router.message(Command("cancel"))
@@ -446,68 +574,58 @@ def build_router(ctx: BotContext) -> Router:
 
     @router.message(Command("keywords"))
     async def cmd_keywords(message: Message) -> None:
-        await ctx.monitor.reload_keywords()
-        text, keyboard = keyword_view(0)
+        user_id = _uid(message)
+        if user_id is None:
+            return
+        matcher = await ctx.monitor.matcher_for(user_id)
+        text, keyboard = await keyword_view(matcher, 0)
         await message.answer(text, reply_markup=keyboard)
 
     @router.message(Command("sources"))
     async def cmd_sources(message: Message) -> None:
-        lines = ["<b>Источники</b>", ""]
-        for source in ctx.monitor.sources:
-            state_text = "вкл" if source.cfg.enabled else "выкл"
-            details = ""
-            if source.cfg.type == "rss":
-                details = source.cfg.url or ""
-            elif source.cfg.type in {"google_news", "dzen"}:
-                details = source.cfg.query or ""
-            elif source.cfg.type == "telegram_web":
-                details = f"@{source.cfg.username}"
-            elif source.cfg.type == "telegram":
-                details = source.cfg.chat_id or f"@{source.cfg.username}"
-            lines.append(
-                f"• <b>{html.escape(source.title)}</b> — {source.cfg.type}, "
-                f"раз в {source.interval} с ({state_text})\n  <i>{html.escape(details or '')}</i>"
-            )
-        for chunk in _chunks(lines):
-            await message.answer(chunk)
+        user_id = _uid(message)
+        if user_id is None:
+            return
+        text, keyboard = await source_view(user_id, 0)
+        await message.answer(text, reply_markup=keyboard)
 
     @router.message(Command("status"))
     async def cmd_status(message: Message) -> None:
-        monitor_status = ctx.monitor.status()
-        stats = await ctx.storage.source_stats()
-        totals = await ctx.storage.totals()
-        db_stats = await ctx.storage.stats()
+        user_id = _uid(message)
+        if user_id is None:
+            return
+        status = await ctx.monitor.status(user_id)
+        stats = await ctx.storage.stats(user_id)
+        totals = await ctx.storage.totals(user_id)
+        sources = await ctx.storage.user_sources(user_id)
 
         lines = [
-            "<b>Состояние мониторинга</b>",
+            "<b>Моё состояние мониторинга</b>",
             f"Работаю: {_uptime(ctx.started_at)}",
-            f"Уведомления: {'⏸ на паузе' if monitor_status['paused'] else '▶️ включены'}",
+            f"Уведомления: {'⏸ на паузе' if status['paused'] else '▶️ включены'}",
             "",
-            "<b>База данных</b>",
-            f"Пользователей: {db_stats['users']}",
-            f"Подписок на уведомления: {db_stats['subscriptions']}",
-            f"Ключевых слов: {db_stats['keywords']}",
-            f"Сохранено постов: {db_stats['posts']} (из них упоминаний: {db_stats['matches']})",
+            "<b>Мои настройки и база</b>",
+            f"Ключевых слов: {stats['keywords']}",
+            f"Источников: {stats['sources']}",
+            f"Моих постов: {stats['posts']} (упоминаний: {stats['matches']})",
             f"Всего получено: {totals['fetched']}, совпадений: {totals['matched']}",
-            f"Отправлено за сессию: {monitor_status['notifications']}",
+            f"Отправлено за сессию: {status['notifications']}",
             "",
-            "<b>Источники</b>",
+            "<b>Мои источники</b>",
         ]
-        for source in ctx.monitor.sources:
-            row = stats.get(source.id, {})
-            last_result = monitor_status["last_result"].get(source.id, "ещё не опрашивался")
-            last_poll = monitor_status["last_poll"].get(source.id)
-            last_poll_text = _fmt_date(
-                datetime.fromisoformat(last_poll) if last_poll else None, ctx.settings.timezone
+        last_poll = status["last_poll"]  # type: ignore[assignment]
+        last_result = status["last_result"]  # type: ignore[assignment]
+        for cfg in sources:
+            result = last_result.get(cfg.id, "ещё не опрашивался")
+            polled = last_poll.get(cfg.id)
+            polled_text = _fmt_date(
+                datetime.fromisoformat(polled) if polled else None, ctx.settings.timezone
             )
-            error = row.get("last_error")
-            mark = "⚠️" if error else "✅"
+            mark = "⚠️" if str(result).startswith("ошибка") else "✅"
             lines.append(
-                f"{mark} <b>{html.escape(source.title)}</b> — {html.escape(str(last_result))}\n"
-                f"   последний опрос: {last_poll_text}"
+                f"{mark} <b>{html.escape(cfg.title or cfg.id)}</b> — "
+                f"{html.escape(str(result))}\n   последний опрос: {polled_text}"
             )
-            if error:
-                lines.append(f"   <i>ошибка: {html.escape(str(error)[:200])}</i>")
         for chunk in _chunks(lines):
             await message.answer(chunk)
 
@@ -515,6 +633,9 @@ def build_router(ctx: BotContext) -> Router:
 
     @router.message(Command("digest", "today", "day"))
     async def cmd_digest(message: Message, command: CommandObject) -> None:
+        user_id = _uid(message)
+        if user_id is None:
+            return
         hours = 24.0
         argument = (command.args or "").strip().replace(",", ".")
         if argument:
@@ -528,19 +649,20 @@ def build_router(ctx: BotContext) -> Router:
                 return
             hours = max(1.0, min(hours, 168.0))
 
-        chat_id = message.chat.id
         now = time.monotonic()
-        last_request = digest_cooldown.get(chat_id, 0.0)
+        last_request = digest_cooldown.get(user_id, 0.0)
         if now - last_request < DIGEST_COOLDOWN_SEC:
             wait = int(DIGEST_COOLDOWN_SEC - (now - last_request)) + 1
-            await message.answer(f"Сводку можно запрашивать раз в {DIGEST_COOLDOWN_SEC} с. Подождите ~{wait} с.")
+            await message.answer(
+                f"Сводку можно запрашивать раз в {DIGEST_COOLDOWN_SEC} с. Подождите ~{wait} с."
+            )
             return
-        digest_cooldown[chat_id] = now
+        digest_cooldown[user_id] = now
 
         notice = await message.answer("🔎 Собираю упоминания…")
         try:
-            items = await ctx.monitor.collect_digest(hours)
-        except Exception as exc:  # pragma: no cover - защита от неожиданностей
+            items = await ctx.monitor.collect_digest(user_id, hours)
+        except Exception as exc:  # pragma: no cover
             logger.exception("Ошибка сборки сводки")
             await notice.edit_text(f"Не удалось собрать сводку: {html.escape(str(exc)[:200])}")
             return
@@ -559,11 +681,7 @@ def build_router(ctx: BotContext) -> Router:
         header: str,
         empty_text: str,
     ) -> None:
-        prefix = (
-            f"Показаны последние {len(items)}"
-            if len(items) >= SEARCH_LIMIT
-            else None
-        )
+        prefix = f"Показаны последние {len(items)}" if len(items) >= SEARCH_LIMIT else None
         messages = ctx.notifier.format_results(
             items,
             header=header,
@@ -576,16 +694,19 @@ def build_router(ctx: BotContext) -> Router:
 
     @router.message(Command("search", "find"))
     async def cmd_search(message: Message, command: CommandObject) -> None:
+        user_id = _uid(message)
+        if user_id is None:
+            return
         query = (command.args or "").strip()
         if not query:
             await message.answer(
-                "Поиск по сохранённым постам (заголовок и текст):\n"
-                "<code>/search облигации</code>\n\n"
-                "Учитываются словоформы: «облигация» найдёт «облигаций».\n"
+                "Поиск по вашим сохранённым постам (заголовок и текст):\n"
+                "<code>/search дефолт</code>\n\n"
+                "Учитываются словоформы: «дефолт» найдёт «дефолта».\n"
                 "Последние упоминания без запроса: /mentions"
             )
             return
-        items = await ctx.monitor.search_posts(query, matches_only=False, limit=SEARCH_LIMIT)
+        items = await ctx.monitor.search_posts(user_id, query, matches_only=False, limit=SEARCH_LIMIT)
         await _send_results(
             message,
             items,
@@ -595,8 +716,11 @@ def build_router(ctx: BotContext) -> Router:
 
     @router.message(Command("mentions", "last"))
     async def cmd_mentions(message: Message, command: CommandObject) -> None:
+        user_id = _uid(message)
+        if user_id is None:
+            return
         query = (command.args or "").strip()
-        items = await ctx.monitor.search_posts(query, matches_only=True, limit=SEARCH_LIMIT)
+        items = await ctx.monitor.search_posts(user_id, query, matches_only=True, limit=SEARCH_LIMIT)
         header = (
             f"<b>🎯 Упоминания: «{html.escape(query[:100])}»</b>"
             if query
@@ -617,24 +741,28 @@ def build_router(ctx: BotContext) -> Router:
 
     @router.message(Command("check"))
     async def cmd_check(message: Message) -> None:
-        if not await require_admin(message):
+        user_id = _uid(message)
+        if user_id is None:
             return
-        notice = await message.answer("🔎 Проверяю источники…")
-        sent, errors = await ctx.monitor.force_check()
-        text = f"Готово. Отправлено уведомлений: {sent}."
-        if errors:
-            text += "\n\nОшибки:\n" + "\n".join(f"• {html.escape(err)}" for err in errors[:10])
-        await notice.edit_text(text)
+        notice = await message.answer("🔎 Проверяю ваши источники…")
+        sent = await ctx.monitor.poll_user_sources(user_id)
+        await notice.edit_text(f"Готово. Отправлено уведомлений: {sent}.")
 
     @router.message(Command("reload"))
     async def cmd_reload(message: Message) -> None:
-        if not await require_admin(message):
+        user_id = _uid(message)
+        if user_id is None:
             return
-        count = await ctx.monitor.reload_keywords()
-        await message.answer(f"♻️ Ключевые слова перечитаны из базы: {count} фраз.")
+        count = await ctx.monitor.reload_keywords(user_id)
+        await message.answer(
+            f"♻️ Настройки перечитаны из базы: слов — {count}, источники обновлены."
+        )
 
     @router.message(Command("test"))
     async def cmd_test(message: Message, command: CommandObject) -> None:
+        user_id = _uid(message)
+        if user_id is None:
+            return
         text = (command.args or "").strip()
         if not text:
             await message.answer(
@@ -642,7 +770,8 @@ def build_router(ctx: BotContext) -> Router:
                 "<code>/test ФНС арестовала счета эмитента облигаций</code>"
             )
             return
-        hits = ctx.matcher.match(text)
+        matcher = await ctx.monitor.matcher_for(user_id)
+        hits = matcher.match(text)
         if hits:
             await message.answer("✅ Совпадения: " + html.escape(", ".join(hits)))
         else:
@@ -672,11 +801,12 @@ def build_router(ctx: BotContext) -> Router:
     async def cmd_add_keyword(
         message: Message, command: CommandObject, state: FSMContext
     ) -> None:
-        if not await require_admin(message):
+        user_id = _uid(message)
+        if user_id is None:
             return
         phrase = (command.args or "").strip()
         if phrase:
-            await add_keyword_reply(message, phrase)
+            await add_keyword_reply(message, user_id, phrase)
             return
         await state.set_state(KeywordStates.adding)
         await message.answer(
@@ -686,62 +816,21 @@ def build_router(ctx: BotContext) -> Router:
             reply_markup=cancel_keyboard(),
         )
 
-    @router.message(Command("import_keywords"))
-    async def cmd_import_keywords(
-        message: Message, command: CommandObject, state: FSMContext
-    ) -> None:
-        if not await require_admin(message):
-            return
-        replace = (command.args or "").strip().lower() in {"replace", "заменить"}
-        await state.set_state(ImportStates.keywords)
-        await state.update_data(replace=replace)
-        await message.answer(
-            "📥 Пришлите <b>.txt</b>-файл с ключевыми словами документом.\n\n"
-            "Формат: одна фраза на строку, <code>#</code> — комментарий, "
-            "<code>!</code> — исключение, <code>re:</code> — регулярка.\n"
-            + (
-                "Режим: <b>заменить</b> текущий набор.\n"
-                if replace
-                else "Режим: <b>добавить</b> новые слова (существующие останутся).\n"
-            )
-            + "Отмена — /cancel."
-        )
-
-    @router.message(Command("import_sources"))
-    async def cmd_import_sources(
-        message: Message, command: CommandObject, state: FSMContext
-    ) -> None:
-        if not await require_admin(message):
-            return
-        replace = (command.args or "").strip().lower() in {"replace", "заменить"}
-        await state.set_state(ImportStates.sources)
-        await state.update_data(replace=replace)
-        await message.answer(
-            "📥 Пришлите <b>YAML</b>-файл с источниками документом.\n\n"
-            "Формат: список <code>sources:</code>, поля как в config/config.yaml "
-            "(id, type, title, url / query / username / chat_id, interval_sec).\n"
-            "Пример — <code>config/sources.example.yaml</code>.\n"
-            + (
-                "Режим: <b>заменить</b> импортированный набор.\n"
-                if replace
-                else "Режим: <b>добавить/обновить</b> по id.\n"
-            )
-            + "Отмена — /cancel."
-        )
-
     @router.message(Command("del_keyword"))
     async def cmd_del_keyword(message: Message, command: CommandObject) -> None:
-        if not await require_admin(message):
+        user_id = _uid(message)
+        if user_id is None:
             return
         argument = (command.args or "").strip()
+        matcher = await ctx.monitor.matcher_for(user_id)
         if not argument:
-            text, keyboard = keyword_view(0)
+            text, keyboard = await keyword_view(matcher, 0)
             await message.answer(
                 "Выберите слово для удаления кнопкой ниже.", reply_markup=keyboard
             )
             return
 
-        labels = ctx.matcher.labels()
+        labels = matcher.labels()
         if argument.isdigit():
             index = int(argument) - 1
             if not 0 <= index < len(labels):
@@ -753,30 +842,92 @@ def build_router(ctx: BotContext) -> Router:
         else:
             phrase = argument
 
-        if await ctx.monitor.remove_keyword(phrase):
+        if await ctx.monitor.remove_keyword(user_id, phrase):
+            matcher = await ctx.monitor.matcher_for(user_id)
             await message.answer(
                 f"🗑 Удалено: <b>{html.escape(phrase)}</b>\n"
-                f"Осталось слов: {len(ctx.matcher.labels())}."
+                f"Осталось слов: {len(matcher.labels())}."
             )
         else:
-            text, keyboard = keyword_view(0)
+            text, keyboard = await keyword_view(matcher, 0)
             await message.answer(
                 "Не нашёл такое слово. Вот текущий список — удалить можно кнопкой:",
                 reply_markup=keyboard,
             )
 
+    @router.message(Command("import_keywords"))
+    async def cmd_import_keywords(
+        message: Message, command: CommandObject, state: FSMContext
+    ) -> None:
+        replace = (command.args or "").strip().lower() in {"replace", "заменить"}
+        await state.set_state(ImportStates.keywords)
+        await state.update_data(replace=replace)
+        await message.answer(
+            "📥 Пришлите <b>.txt</b>-файл с ключевыми словами документом.\n\n"
+            "Формат: одна фраза на строку, <code>#</code> — комментарий, "
+            "<code>!</code> — исключение, <code>re:</code> — регулярка.\n"
+            + (
+                "Режим: <b>заменить</b> мои слова.\n"
+                if replace
+                else "Режим: <b>добавить</b> новые слова (существующие останутся).\n"
+            )
+            + "Отмена — /cancel."
+        )
+
+    @router.message(Command("import_sources"))
+    async def cmd_import_sources(
+        message: Message, command: CommandObject, state: FSMContext
+    ) -> None:
+        replace = (command.args or "").strip().lower() in {"replace", "заменить"}
+        await state.set_state(ImportStates.sources)
+        await state.update_data(replace=replace)
+        await message.answer(
+            "📥 Пришлите <b>YAML</b>-файл с источниками документом.\n\n"
+            "Формат: список <code>sources:</code>, поля как в config/config.yaml "
+            "(id, type, title, url / query / username / chat_id, interval_sec).\n"
+            "Пример — <code>config/sources.example.yaml</code>.\n"
+            + (
+                "Режим: <b>заменить</b> мои источники.\n"
+                if replace
+                else "Режим: <b>добавить/обновить</b> мои источники по id.\n"
+            )
+            + "Отмена — /cancel."
+        )
+
+    @router.message(Command("add_source"))
+    async def cmd_add_source(
+        message: Message, command: CommandObject, state: FSMContext
+    ) -> None:
+        user_id = _uid(message)
+        if user_id is None:
+            return
+        argument = (command.args or "").strip()
+        if argument:
+            await add_source_reply(message, user_id, argument)
+            return
+        await state.set_state(SourceStates.adding)
+        await message.answer(
+            "🔗 Пришлите ссылку на RSS-ленту, на публичный Telegram-канал "
+            "(<code>t.me/имя</code>) или его <code>@username</code>.\n\n"
+            "Для Google News и Telegram-чатов используйте /import_sources.\n"
+            "Отмена — /cancel.",
+            reply_markup=cancel_keyboard(),
+        )
+
     @router.message(Command("pause"))
     async def cmd_pause(message: Message) -> None:
-        if not await require_admin(message):
+        user_id = _uid(message)
+        if user_id is None:
             return
-        await ctx.monitor.set_paused(True)
-        await message.answer("⏸ Уведомления приостановлены. Источники продолжают опрашиваться.")
+        await ctx.monitor.set_paused(user_id, True)
+        await message.answer("⏸ Уведомления приостановлены. Включить: /resume")
 
     @router.message(Command("resume"))
     async def cmd_resume(message: Message) -> None:
-        if not await require_admin(message):
+        user_id = _uid(message)
+        if user_id is None:
             return
-        await ctx.monitor.set_paused(False)
+        await ctx.monitor.set_paused(user_id, False)
         await message.answer("▶️ Уведомления возобновлены.")
 
     # --- кнопки под списком ключевых слов ----------------------------
@@ -786,11 +937,13 @@ def build_router(ctx: BotContext) -> Router:
         await state.clear()
         await callback.answer("Отменено")
         if callback.message is not None:
-            await callback.message.edit_text("Добавление отменено.")
+            await callback.message.edit_text("Действие отменено.")
 
     @router.callback_query(F.data == "kw:add")
     async def cb_add(callback: CallbackQuery, state: FSMContext) -> None:
-        if not await require_admin_callback(callback):
+        user_id = _uid(callback)
+        if user_id is None:
+            await callback.answer()
             return
         await state.set_state(KeywordStates.adding)
         await callback.answer()
@@ -804,30 +957,87 @@ def build_router(ctx: BotContext) -> Router:
 
     @router.callback_query(F.data.startswith("kw:page:"))
     async def cb_page(callback: CallbackQuery) -> None:
+        user_id = _uid(callback)
+        if user_id is None:
+            await callback.answer()
+            return
         try:
             page = int(callback.data.rsplit(":", 1)[1])  # type: ignore[union-attr]
         except (TypeError, ValueError):
             page = 0
-        text, keyboard = keyword_view(page)
+        matcher = await ctx.monitor.matcher_for(user_id)
+        text, keyboard = await keyword_view(matcher, page)
         if callback.message is not None:
             await callback.message.edit_text(text, reply_markup=keyboard)
         await callback.answer()
 
     @router.callback_query(F.data.startswith("kw:del:"))
     async def cb_delete(callback: CallbackQuery) -> None:
-        if not await require_admin_callback(callback):
+        user_id = _uid(callback)
+        if user_id is None:
+            await callback.answer()
             return
         key = callback.data.split(":", 2)[2]  # type: ignore[union-attr]
-        candidates = list(ctx.matcher.labels()) + [
-            f"!{label}" for label in ctx.matcher.exclusion_labels()
+        matcher = await ctx.monitor.matcher_for(user_id)
+        candidates = list(matcher.labels()) + [
+            f"!{label}" for label in matcher.exclusion_labels()
         ]
-        label = next((item for item in candidates if _keyword_hash(item) == key), None)
+        label = next((item for item in candidates if _hash_label(item) == key), None)
         if label is None:
             await callback.answer("Это слово уже удалено", show_alert=True)
         else:
-            await ctx.monitor.remove_keyword(label)
+            await ctx.monitor.remove_keyword(user_id, label)
             await callback.answer(f"Удалено: {label}"[:190])
-        text, keyboard = keyword_view(0)
+        matcher = await ctx.monitor.matcher_for(user_id)
+        text, keyboard = await keyword_view(matcher, 0)
+        if callback.message is not None:
+            await callback.message.edit_text(text, reply_markup=keyboard)
+
+    # --- кнопки под списком источников -------------------------------
+
+    @router.callback_query(F.data == "src:add")
+    async def cb_source_add(callback: CallbackQuery, state: FSMContext) -> None:
+        await state.set_state(SourceStates.adding)
+        await callback.answer()
+        if callback.message is not None:
+            await callback.message.answer(
+                "🔗 Пришлите ссылку на RSS-ленту, <code>t.me/имя</code> или "
+                "<code>@username</code> публичного канала.\n"
+                "Отмена — /cancel.",
+                reply_markup=cancel_keyboard(),
+            )
+
+    @router.callback_query(F.data.startswith("src:page:"))
+    async def cb_source_page(callback: CallbackQuery) -> None:
+        user_id = _uid(callback)
+        if user_id is None:
+            await callback.answer()
+            return
+        try:
+            page = int(callback.data.rsplit(":", 1)[1])  # type: ignore[union-attr]
+        except (TypeError, ValueError):
+            page = 0
+        text, keyboard = await source_view(user_id, page)
+        if callback.message is not None:
+            await callback.message.edit_text(text, reply_markup=keyboard)
+        await callback.answer()
+
+    @router.callback_query(F.data.startswith("src:del:"))
+    async def cb_source_delete(callback: CallbackQuery) -> None:
+        user_id = _uid(callback)
+        if user_id is None:
+            await callback.answer()
+            return
+        key = callback.data.split(":", 2)[2]  # type: ignore[union-attr]
+        sources = await ctx.storage.user_sources(user_id)
+        target = next((cfg for cfg in sources if _hash_label(cfg.id) == key), None)
+        if target is None:
+            await callback.answer("Такого источника уже нет", show_alert=True)
+        else:
+            await ctx.storage.remove_user_source(user_id, target.id)
+            await ctx.monitor.reload_user_sources(user_id)
+            await callback.answer(f"Удалён: {target.title or target.id}"[:190])
+        text, keyboard = await source_view(user_id, 0)
         if callback.message is not None:
             await callback.message.edit_text(text, reply_markup=keyboard)
 
@@ -836,16 +1046,10 @@ def build_router(ctx: BotContext) -> Router:
     async def _handle_chat_message(message: Message) -> None:
         if message.from_user and message.from_user.id == ctx.bot.id:
             return
-        source = find_telegram_source(
-            ctx.monitor.sources, message.chat.id, message.chat.username
-        )
-        if source is None:
-            return
         text = message_text(message)
         if not text:
             return
-        await ctx.monitor.handle_message(
-            source,
+        await ctx.monitor.handle_chat_message(
             chat_id=message.chat.id,
             chat_title=message.chat.title or message.chat.full_name or "",
             message_id=message.message_id,
@@ -865,8 +1069,4 @@ def build_router(ctx: BotContext) -> Router:
     return router
 
 
-def telegram_sources(sources: list[BaseSource]) -> list[TelegramSource]:
-    return [source for source in sources if isinstance(source, TelegramSource)]
-
-
-__all__ = ["BotContext", "UserTracker", "build_router", "telegram_sources"]
+__all__ = ["BotContext", "UserTracker", "build_router", "parse_source_argument"]

@@ -1,8 +1,9 @@
-﻿from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
+from bot.config import SourceConfig
 from bot.keywords import KeywordMatcher
 from bot.models import NewsItem
 from bot.storage import Storage, make_title_hash
@@ -18,78 +19,100 @@ def _item(source_id: str, uid: str, title: str) -> NewsItem:
     )
 
 
+def _source(source_id: str = "s1", url: str = "https://example.com/rss") -> SourceConfig:
+    return SourceConfig(id=source_id, type="rss", title="Лента", url=url)
+
+
 @pytest.mark.asyncio
-async def test_subscriptions(workdir: Path) -> None:
+async def test_users_are_separate(workdir: Path) -> None:
     storage = Storage(workdir / "db.sqlite3")
     await storage.connect()
     try:
-        assert await storage.add_subscriber(-1001, "Чат", chat_type="supergroup", added_by=42)
-        assert not await storage.add_subscriber(-1001, "Чат")
-        assert await storage.subscribers() == [-1001]
-        assert await storage.subscriber_count() == 1
-        assert await storage.remove_subscriber(-1001)
-        assert await storage.subscribers() == []
-        # повторная подписка снова даёт True
-        assert await storage.add_subscriber(-1001, "Чат")
+        await storage.touch_user(1, "one", "Первый")
+        await storage.touch_user(2, "two", "Второй")
+        assert await storage.user_ids() == [1, 2]
+        assert (await storage.get_user(1))["username"] == "one"
+
+        await storage.set_user_paused(1, True)
+        assert await storage.is_user_paused(1)
+        assert not await storage.is_user_paused(2)
+        await storage.set_user_paused(1, False)
+        await storage.mark_defaults_seeded(1)
+        assert (await storage.get_user(1))["defaults_seeded"] == 1
+        assert (await storage.get_user(2))["defaults_seeded"] == 0
     finally:
         await storage.close()
 
 
 @pytest.mark.asyncio
-async def test_users(workdir: Path) -> None:
+async def test_keywords_are_personal(workdir: Path) -> None:
     storage = Storage(workdir / "db.sqlite3")
     await storage.connect()
     try:
-        await storage.touch_user(7, "pavel", "Павел", "Иванов")
-        await storage.touch_user(7, "pavel_new", "Павел", None)
-        assert await storage.user_count() == 1
-        assert (await storage.stats())["users"] == 1
+        await storage.add_keyword(1, "дефолт")
+        await storage.add_keyword(1, "ФНС")
+        await storage.add_keyword(2, "арест")
+
+        assert await storage.keyword_labels(1) == ["дефолт", "ФНС"]
+        assert await storage.keyword_labels(2) == ["арест"]
+        assert await storage.keyword_count(1) == 2
+
+        # дубль в рамках пользователя, но не в рамках другого
+        assert not await storage.add_keyword(1, "дефолт")
+        assert await storage.add_keyword(2, "дефолт")
+
+        # удаление у первого не трогает второго
+        assert await storage.remove_keyword(1, "дефолт")
+        assert "дефолт" not in await storage.keyword_labels(1)
+        assert "дефолт" in await storage.keyword_labels(2)
+
+        # сид только если слов ещё нет
+        await storage.add_keyword(3, "банкротство")
+        assert await storage.seed_keywords(3, ["дефолт", "арест"]) == 0
+        assert await storage.seed_keywords(4, ["дефолт", "арест"]) == 2
     finally:
         await storage.close()
 
 
 @pytest.mark.asyncio
-async def test_keywords_crud_and_seed(workdir: Path) -> None:
+async def test_sources_are_personal(workdir: Path) -> None:
     storage = Storage(workdir / "db.sqlite3")
     await storage.connect()
     try:
-        assert await storage.seed_keywords(["дефолт", "!дефолт-банк", "re:\\bдефолт\\b"]) == 3
-        # повторный сид не дублирует
-        assert await storage.seed_keywords(["дефолт"]) == 0
-        assert await storage.keyword_labels() == ["дефолт", "!дефолт-банк", "re:\\bдефолт\\b"]
+        assert await storage.add_user_source(1, _source("s1"))
+        assert await storage.add_user_source(2, _source("s2", "https://example.com/2.xml"))
+        assert not await storage.add_user_source(1, _source("s1"))  # обновление, не новое
 
-        assert await storage.add_keyword("дефолт Капитал", created_by=7)
-        assert not await storage.add_keyword("дефолт капитал")
-        assert "дефолт Капитал" in await storage.keyword_labels()
+        assert [s.id for s in await storage.user_sources(1)] == ["s1"]
+        assert [s.id for s in await storage.user_sources(2)] == ["s2"]
+        assert await storage.user_source_count(1) == 1
 
-        assert await storage.remove_keyword("дефолт Капитал")
-        assert "дефолт Капитал" not in await storage.keyword_labels()
-        # вернуть удалённое слово можно тем же добавлением
-        assert await storage.add_keyword("дефолт Капитал")
-        kinds = {row["phrase"]: row["kind"] for row in await storage.list_keywords()}
-        assert kinds["!дефолт-банк"] == "exclusion"
-        assert kinds["re:\\bдефолт\\b"] == "regex"
-        assert kinds["дефолт"] == "keyword"
+        assert await storage.remove_user_source(1, "s1")
+        assert await storage.user_sources(1) == []
+        assert [s.id for s in await storage.user_sources(2)] == ["s2"]
     finally:
         await storage.close()
 
 
 @pytest.mark.asyncio
-async def test_posts_dedupe_and_notified(workdir: Path) -> None:
+async def test_posts_are_personal(workdir: Path) -> None:
     storage = Storage(workdir / "db.sqlite3")
     await storage.connect()
     try:
-        assert not await storage.post_exists("src", "1")
-        await storage.save_post(_item("src", "1", "дефолт провела встречу"), ["дефолт"], "дефолт провести встреча")
-        assert await storage.post_exists("src", "1")
-        assert not await storage.post_exists("other", "1")
-        # повтор не создаёт вторую запись
-        await storage.save_post(_item("src", "1", "дефолт провела встречу"), ["дефолт"], "дефолт провести встреча")
-        assert await storage.post_count() == 1
-        assert await storage.match_count() == 1
+        assert not await storage.post_exists(1, "s1", "u1")
+        await storage.save_post(1, _item("s1", "u1", "дефолт эмитента"), ["дефолт"], "дефолт эмитент")
+        await storage.save_post(2, _item("s1", "u1", "дефолт эмитента"), ["дефолт"], "дефолт эмитент")
+        assert await storage.post_exists(1, "s1", "u1")
+        assert await storage.post_count(1) == 1
+        assert await storage.post_count(2) == 1
 
-        await storage.mark_notified("src", "1")
-        rows = await storage.recent_posts(limit=5, matches_only=True)
+        # повтор у пользователя не создаёт дубль
+        await storage.save_post(1, _item("s1", "u1", "дефолт эмитента"), ["дефолт"], "дефолт эмитент")
+        assert await storage.post_count(1) == 1
+        assert await storage.match_count(1) == 1
+
+        await storage.mark_notified(1, "s1", "u1")
+        rows = await storage.recent_posts(1, limit=5, matches_only=True)
         assert rows[0]["notified"] is True
         assert rows[0]["matched"] == ["дефолт"]
     finally:
@@ -97,47 +120,48 @@ async def test_posts_dedupe_and_notified(workdir: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_search_posts_by_lemmas(workdir: Path) -> None:
+async def test_search_posts_is_personal(workdir: Path) -> None:
     storage = Storage(workdir / "db.sqlite3")
     await storage.connect()
     matcher = KeywordMatcher(entries=["дефолт"])
     try:
         article = _item("src", "1", "Дефолты в 2027 году")
-        article.text = "технический дефолт предупредила о рисках"
-        await storage.save_post(article, ["технический дефолт"], matcher.lemmatize(article.search_text()))
+        article.text = "Эмитент предупредил о рисках"
+        await storage.save_post(1, article, ["дефолт"], matcher.lemmatize(article.search_text()))
         other = _item("src", "2", "Погода в Москве")
-        other.text = "Сегодня солнечно и тепло"
-        await storage.save_post(other, [], matcher.lemmatize(other.search_text()))
+        other.text = "Сегодня солнечно"
+        await storage.save_post(2, other, [], matcher.lemmatize(other.search_text()))
 
         tokens = matcher.lemmatize_tokens("дефолт")
-        rows = await storage.search_posts(tokens, limit=10)
+        rows = await storage.search_posts(1, tokens, limit=10)
         assert [row["uid"] for row in rows] == ["1"]
+        assert await storage.search_posts(2, tokens, limit=10) == []
 
-        # поиск только по упоминаниям исключает не-совпадение
         tokens = matcher.lemmatize_tokens("погода")
-        assert await storage.search_posts(tokens, limit=10, matches_only=True) == []
-        assert len(await storage.search_posts(tokens, limit=10, matches_only=False)) == 1
+        assert await storage.search_posts(2, tokens, limit=10, matches_only=True) == []
+        assert len(await storage.search_posts(2, tokens, limit=10)) == 1
     finally:
         await storage.close()
 
 
 @pytest.mark.asyncio
-async def test_title_dedupe(workdir: Path) -> None:
+async def test_title_dedupe_is_personal(workdir: Path) -> None:
     storage = Storage(workdir / "db.sqlite3")
     await storage.connect()
     try:
         first = make_title_hash("дефолт предложила единое окно информации")
         second = make_title_hash("дефолт  предложила единое окно информации!")
         assert first == second
-        assert not await storage.is_title_seen(first)
-        await storage.mark_title_seen(first)
-        assert await storage.is_title_seen(second)
+        assert not await storage.is_title_seen(1, first)
+        await storage.mark_title_seen(1, first)
+        assert await storage.is_title_seen(1, second)
+        assert not await storage.is_title_seen(2, first)
     finally:
         await storage.close()
 
 
 @pytest.mark.asyncio
-async def test_matches_since(workdir: Path) -> None:
+async def test_matches_since_is_personal(workdir: Path) -> None:
     storage = Storage(workdir / "db.sqlite3")
     await storage.connect()
     try:
@@ -147,13 +171,15 @@ async def test_matches_since(workdir: Path) -> None:
         old = _item("src", "2", "дефолт: прошлогодняя новость")
         old.published_at = now - timedelta(days=300)
 
-        await storage.save_post(fresh, ["дефолт"])
-        await storage.save_post(old, ["дефолт"])
+        await storage.save_post(1, fresh, ["дефолт"])
+        await storage.save_post(1, old, ["дефолт"])
+        await storage.save_post(2, fresh, ["дефолт"])
 
-        rows = await storage.matches_since(now - timedelta(hours=24))
+        rows = await storage.matches_since(1, now - timedelta(hours=24))
         assert [row["uid"] for row in rows] == ["1"]
         assert rows[0]["matched"] == ["дефолт"]
         assert rows[0]["is_match"] is True
+        assert len(await storage.matches_since(2, now - timedelta(hours=24))) == 1
     finally:
         await storage.close()
 
@@ -163,16 +189,18 @@ async def test_record_poll_and_state(workdir: Path) -> None:
     storage = Storage(workdir / "db.sqlite3")
     await storage.connect()
     try:
-        await storage.record_poll("src", ok=True, fetched=5, matched=2)
-        await storage.record_poll("src", ok=False, fetched=0, matched=0, error="timeout")
+        await storage.record_poll("1:src", ok=True, fetched=5, matched=2)
+        await storage.record_poll("1:src", ok=False, fetched=0, matched=0, error="timeout")
+        await storage.record_poll("2:src", ok=True, fetched=7, matched=1)
         stats = await storage.source_stats()
-        assert stats["src"]["fetched_total"] == 5
-        assert stats["src"]["matched_total"] == 2
-        assert stats["src"]["last_error"] == "timeout"
+        assert stats["1:src"]["fetched_total"] == 5
+        assert stats["1:src"]["matched_total"] == 2
+        assert stats["1:src"]["last_error"] == "timeout"
 
         await storage.set_state("paused", "1")
         assert await storage.get_state("paused") == "1"
-        assert await storage.totals() == {"fetched": 5, "matched": 2}
+        assert await storage.totals(1) == {"fetched": 5, "matched": 2}
+        assert await storage.totals(2) == {"fetched": 7, "matched": 1}
     finally:
         await storage.close()
 
@@ -183,53 +211,90 @@ async def test_cleanup_keeps_matches(workdir: Path) -> None:
     await storage.connect()
     try:
         matched = _item("src", "1", "дефолт: важное")
-        matched.published_at = datetime.now(timezone.utc) - timedelta(days=400)
         plain = _item("src", "2", "Ненужное")
-        plain.published_at = datetime.now(timezone.utc) - timedelta(days=400)
-        await storage.save_post(matched, ["дефолт"])
-        await storage.save_post(plain, [])
-        # состариваем found_at через state-независимый путь: перезаписываем
+        await storage.save_post(1, matched, ["дефолт"])
+        await storage.save_post(1, plain, [])
         await storage.db.execute("UPDATE posts SET found_at = '2000-01-01T00:00:00+00:00'")
         await storage.db.commit()
 
         removed = await storage.cleanup_history(30)
         assert removed == 1
-        assert await storage.match_count() == 1
-        assert await storage.post_exists("src", "1")
-        assert not await storage.post_exists("src", "2")
+        assert await storage.match_count(1) == 1
+        assert await storage.post_exists(1, "src", "1")
+        assert not await storage.post_exists(1, "src", "2")
     finally:
         await storage.close()
 
 
 @pytest.mark.asyncio
-async def test_migration_from_old_schema(workdir: Path) -> None:
+async def test_migration_from_global_schema(workdir: Path) -> None:
     import sqlite3
 
     path = workdir / "old.sqlite3"
     conn = sqlite3.connect(path)
     conn.executescript(
         """
-        CREATE TABLE subscribers (
+        CREATE TABLE users (
+            user_id INTEGER PRIMARY KEY,
+            username TEXT,
+            first_name TEXT,
+            last_name TEXT,
+            first_seen_at TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL,
+            events_count INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE subscriptions (
             chat_id INTEGER PRIMARY KEY,
+            chat_type TEXT,
             title TEXT,
-            subscribed_at TEXT NOT NULL,
+            added_by INTEGER,
+            added_at TEXT NOT NULL,
             active INTEGER NOT NULL DEFAULT 1
         );
-        CREATE TABLE seen (
+        CREATE TABLE keywords (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            phrase TEXT NOT NULL,
+            normalized TEXT NOT NULL UNIQUE,
+            kind TEXT NOT NULL DEFAULT 'keyword',
+            created_by INTEGER,
+            created_at TEXT NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE TABLE posts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
             source_id TEXT NOT NULL,
+            source_title TEXT,
+            source_kind TEXT,
             uid TEXT NOT NULL,
             title TEXT,
+            text TEXT,
+            search_text TEXT NOT NULL DEFAULT '',
             url TEXT,
-            matched TEXT,
             published_at TEXT,
             found_at TEXT NOT NULL,
-            PRIMARY KEY (source_id, uid)
+            matched TEXT NOT NULL DEFAULT '[]',
+            is_match INTEGER NOT NULL DEFAULT 0,
+            notified INTEGER NOT NULL DEFAULT 0,
+            notified_at TEXT,
+            UNIQUE (source_id, uid)
         );
-        INSERT INTO subscribers VALUES (247902004, 'Pavel', '2026-12-13T10:00:00+00:00', 1);
-        INSERT INTO seen VALUES ('src', '1', 'дефолт: старое', 'https://example.com/1',
-                                 '["дефолт"]', '2026-12-13T09:00:00+00:00', '2026-12-13T10:00:00+00:00');
-        INSERT INTO seen VALUES ('src', '2', 'Просто новость', NULL, '[]',
-                                 '2026-12-13T09:00:00+00:00', '2026-12-13T10:00:00+00:00');
+        CREATE TABLE seen_titles (
+            title_hash TEXT PRIMARY KEY,
+            seen_at TEXT NOT NULL
+        );
+
+        INSERT INTO subscriptions (chat_id, title, added_at, active)
+            VALUES (111, 'User', '2026-12-13T10:00:00+00:00', 1);
+        INSERT INTO subscriptions (chat_id, title, added_at, active)
+            VALUES (-100, 'Group', '2026-12-13T10:00:00+00:00', 1);
+        INSERT INTO keywords (phrase, normalized, kind, created_at, active)
+            VALUES ('дефолт', 'дефолт', 'keyword', '2026-12-13T10:00:00+00:00', 1);
+        INSERT INTO posts (source_id, uid, title, url, matched, published_at, found_at, is_match)
+            VALUES ('src', '1', 'дефолт: старое', 'https://example.com/1',
+                    '["дефолт"]', '2026-12-13T09:00:00+00:00', '2026-12-13T10:00:00+00:00', 1);
+        INSERT INTO posts (source_id, uid, title, found_at, matched)
+            VALUES ('src', '2', 'Просто новость', '2026-12-13T10:00:00+00:00', '[]');
+        INSERT INTO seen_titles VALUES ('hash1', '2026-12-13T10:00:00+00:00');
         """
     )
     conn.commit()
@@ -238,19 +303,23 @@ async def test_migration_from_old_schema(workdir: Path) -> None:
     storage = Storage(path)
     await storage.connect()
     try:
-        assert await storage.subscribers() == [247902004]
-        assert await storage.post_exists("src", "1")
-        assert await storage.post_exists("src", "2")
-        assert await storage.match_count() == 1
-        rows = await storage.recent_posts(limit=10, matches_only=True)
+        assert await storage.user_ids() == [111]
+        assert await storage.keyword_labels(111) == ["дефолт"]
+        assert await storage.post_exists(111, "src", "1")
+        assert await storage.post_exists(111, "src", "2")
+        assert await storage.match_count(111) == 1
+        assert await storage.is_title_seen(111, "hash1")
+        rows = await storage.recent_posts(111, limit=10, matches_only=True)
         assert rows[0]["title"] == "дефолт: старое"
-        # старые таблицы удалены
         cursor = await storage.db.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('subscribers', 'seen')"
+            "SELECT name FROM sqlite_master WHERE type = 'table' "
+            "AND name IN ('subscribers', 'keywords')"
         )
         assert await cursor.fetchall() == []
-        # поисковый индекс пуст — его дозаполняет приложение
-        cursor = await storage.db.execute("SELECT COUNT(*) AS n FROM posts WHERE search_text = ''")
-        assert (await cursor.fetchone())["n"] == 2
+        # search_text перенесён из старой таблицы
+        cursor = await storage.db.execute(
+            "SELECT search_text FROM posts WHERE user_id = 111 AND uid = '1'"
+        )
+        assert (await cursor.fetchone())["search_text"] == ""
     finally:
         await storage.close()

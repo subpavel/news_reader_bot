@@ -156,18 +156,9 @@ class Notifier:
 
     # --- отправка -----------------------------------------------------
 
-    async def _targets(self) -> list[int]:
-        targets = set(await self.storage.subscribers())
-        targets.update(self.settings.notify_chat_ids)
-        return sorted(targets)
-
-    async def notify(self, item: NewsItem) -> int:
-        text = self.format_item(item)
-        sent = 0
-        for chat_id in await self._targets():
-            if await self.send_text(chat_id, text):
-                sent += 1
-        return sent
+    async def notify(self, item: NewsItem, user_id: int) -> int:
+        """Отправляет уведомление лично пользователю (в его чат с ботом)."""
+        return 1 if await self.send_text(user_id, self.format_item(item)) else 0
 
     async def send_text(self, chat_id: int, text: str) -> bool:
         async with self._send_lock:
@@ -190,8 +181,11 @@ class Notifier:
                     logger.error("Не удалось отправить сообщение в %s: %s", chat_id, retry_exc)
                     return False
             except TelegramForbiddenError:
-                logger.warning("Чат %s заблокировал бота — отключаю подписку", chat_id)
-                await self.storage.deactivate_subscriber(chat_id)
+                logger.warning(
+                    "Пользователь %s заблокировал бота — уведомления поставлены на паузу",
+                    chat_id,
+                )
+                await self.storage.set_user_paused(chat_id, True)
                 return False
             except TelegramBadRequest as exc:
                 logger.error("Некорректный запрос для чата %s: %s", chat_id, exc)

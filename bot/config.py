@@ -97,14 +97,6 @@ def _as_bool(value: Any) -> bool:
     return str(value).strip().lower() in {"1", "true", "yes", "on", "да"}
 
 
-def _as_int_list(value: Any) -> list[int]:
-    if value in (None, "", []):
-        return []
-    if isinstance(value, (list, tuple, set)):
-        return [int(item) for item in value]
-    return [int(part) for part in str(value).replace(";", ",").split(",") if part.strip()]
-
-
 class KeywordSettings(BaseModel):
     """Параметры поиска ключевых слов."""
 
@@ -237,9 +229,6 @@ class AppSettings(BaseModel):
     timezone: str = "Europe/Moscow"
     log_level: str = "INFO"
     database_path: str = "data/bot.sqlite3"
-    # Файл импортированных источников: подгружается при старте и перекрывает
-    # источники с тем же id из config.yaml.
-    sources_file: str = "config/sources.yaml"
     config_path: str | None = None
 
     poll_interval_sec: int = 300
@@ -255,9 +244,9 @@ class AppSettings(BaseModel):
     http_timeout: int = 30
     user_agent: str = DEFAULT_USER_AGENT
 
+    # Устаревшее поле: раньше задавало администраторов. Оставлено для
+    # совместимости конфигов, но ни на что не влияет.
     admin_ids: list[int] = Field(default_factory=list)
-    notify_chat_ids: list[int] = Field(default_factory=list)
-    paused: bool = False
 
     keywords: KeywordSettings = Field(default_factory=KeywordSettings)
     telegram: TelegramSettings = Field(default_factory=TelegramSettings)
@@ -287,10 +276,6 @@ class AppSettings(BaseModel):
     @property
     def database_file(self) -> Path:
         return self.resolve_path(self.database_path)
-
-    @property
-    def sources_file_path(self) -> Path:
-        return self.resolve_path(self.sources_file)
 
     @property
     def enabled_sources(self) -> list[SourceConfig]:
@@ -332,14 +317,8 @@ def _apply_env_overrides(raw: dict[str, Any]) -> dict[str, Any]:
     if env.get("TELEGRAM_PROXY") is not None:
         telegram["proxy"] = env["TELEGRAM_PROXY"].strip() or None
 
-    if "ADMIN_IDS" in env:
-        raw["admin_ids"] = _as_int_list(env["ADMIN_IDS"])
-    if "NOTIFY_CHAT_IDS" in env:
-        raw["notify_chat_ids"] = _as_int_list(env["NOTIFY_CHAT_IDS"])
     if env.get("DATABASE_PATH"):
         raw["database_path"] = env["DATABASE_PATH"]
-    if env.get("SOURCES_FILE"):
-        raw["sources_file"] = env["SOURCES_FILE"]
     if env.get("TZ") or env.get("BOT_TIMEZONE"):
         raw["timezone"] = env.get("TZ") or env.get("BOT_TIMEZONE")
     if env.get("LOG_LEVEL"):
@@ -348,7 +327,6 @@ def _apply_env_overrides(raw: dict[str, Any]) -> dict[str, Any]:
         raw["poll_interval_sec"] = int(env["POLL_INTERVAL_SEC"])
     if env.get("KEYWORDS_FILE"):
         keywords["file"] = env["KEYWORDS_FILE"]
-
     raw["telegram"] = telegram
     raw["keywords"] = keywords
     return raw
@@ -377,17 +355,6 @@ def load_settings(
         settings = AppSettings.model_validate(raw)
     except ValidationError as exc:
         raise ConfigError(f"некорректная конфигурация {path}:\n{exc}") from exc
-
-    # Импортированные источники (config/sources.yaml) перекрывают встроенные
-    # по id и дополняют их.
-    imported_path = settings.sources_file_path
-    if imported_path.is_file():
-        try:
-            imported = parse_sources_data(decode_text(imported_path.read_bytes()))
-        except ConfigError as exc:
-            raise ConfigError(f"ошибка в {imported_path}: {exc}") from exc
-        if imported:
-            settings.sources = merge_sources(settings.sources, imported)
 
     if require_token and not settings.telegram.token:
         raise ConfigError(

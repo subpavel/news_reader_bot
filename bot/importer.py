@@ -1,13 +1,15 @@
 """Импорт ключевых слов и источников из файлов.
 
-Запуск из командной строки:
-    python -m bot.importer keywords keywords.txt
-    python -m bot.importer keywords keywords.txt --replace
-    python -m bot.importer sources sources.yaml
-    python -m bot.importer sources sources.yaml --replace
+У каждого пользователя свои слова и источники, поэтому импорт всегда адресуется
+пользователю (user_id).
 
-Ключевые слова добавляются в базу; источники — в файл config/sources.yaml,
-который подхватывается при старте бота. Форматы описаны в README.
+Запуск из командной строки:
+    python -m bot.importer keywords keywords.txt --user-id 123456789
+    python -m bot.importer keywords keywords.txt --user-id 123456789 --replace
+    python -m bot.importer sources sources.yaml --user-id 123456789
+    python -m bot.importer sources sources.yaml --user-id 123456789 --replace
+
+В боте то же самое делают команды /import_keywords и /import_sources.
 """
 
 from __future__ import annotations
@@ -19,15 +21,11 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-import yaml
-
 from .config import (
     AppSettings,
     ConfigError,
-    SourceConfig,
     decode_text,
     load_settings,
-    merge_sources,
     parse_sources_data,
 )
 from .keywords import normalize_phrase
@@ -91,9 +89,9 @@ def parse_keyword_lines(text: str) -> tuple[list[str], int]:
 
 
 async def import_keywords(
-    storage: Storage, text: str, *, replace: bool = False
+    storage: Storage, user_id: int, text: str, *, replace: bool = False
 ) -> ImportResult:
-    """Импортирует ключевые слова в базу.
+    """Импортирует ключевые слова пользователю.
 
     По умолчанию — добавляет недостающие. При ``replace=True`` слова,
     которых нет в файле, деактивируются.
@@ -103,39 +101,32 @@ async def import_keywords(
 
     if replace:
         new_normalized = {normalize_phrase(label) for label in labels}
-        for current in await storage.keyword_labels():
+        for current in await storage.keyword_labels(user_id):
             if normalize_phrase(current) not in new_normalized:
-                if await storage.remove_keyword(current):
+                if await storage.remove_keyword(user_id, current):
                     result.removed += 1
 
     for label in labels:
-        if await storage.add_keyword(label):
+        if await storage.add_keyword(user_id, label):
             result.added += 1
         else:
             result.existing += 1
     return result
 
 
-def import_sources(
-    settings: AppSettings, text: str, *, replace: bool = False
+async def import_sources(
+    storage: Storage, user_id: int, text: str, *, replace: bool = False
 ) -> ImportResult:
-    """Импортирует источники в ``config/sources.yaml``.
+    """Импортирует источники пользователю (в таблицу user_sources).
 
     По умолчанию — дополняет и обновляет по id. При ``replace=True``
-    файл импортированных источников заменяется содержимым импорта.
+    источники пользователя, которых нет в файле, удаляются.
     """
     imported = parse_sources_data(text)
-    target = settings.sources_file_path
-
-    current: list[SourceConfig] = []
-    if target.is_file():
-        try:
-            current = parse_sources_data(decode_text(target.read_bytes()))
-        except ConfigError as exc:
-            raise ConfigError(f"ошибка в {target}: {exc}") from exc
+    current = await storage.user_sources(user_id)
+    current_ids = {source.id for source in current}
 
     result = ImportResult()
-    current_ids = {source.id for source in current}
     for source in imported:
         if source.id in current_ids:
             result.existing += 1
@@ -144,38 +135,25 @@ def import_sources(
 
     if replace:
         new_ids = {source.id for source in imported}
-        result.removed = sum(1 for source in current if source.id not in new_ids)
-        merged = list(imported)
-    else:
-        merged = merge_sources(current, imported)
+        for source in current:
+            if source.id not in new_ids and await storage.remove_user_source(user_id, source.id):
+                result.removed += 1
 
-    target.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "sources": [
-            source.model_dump(exclude_defaults=True, exclude_none=True)
-            for source in merged
-        ]
-    }
-    target.write_text(
-        yaml.safe_dump(payload, allow_unicode=True, sort_keys=False),
-        encoding="utf-8",
-    )
+    for source in imported:
+        await storage.add_user_source(user_id, source)
     return result
 
 
-async def _import_keywords_cli(settings: AppSettings, text: str, replace: bool) -> ImportResult:
+async def _sqlite_connect(settings: AppSettings) -> Storage:
     storage = Storage(settings.database_file)
     await storage.connect()
-    try:
-        return await import_keywords(storage, text, replace=replace)
-    finally:
-        await storage.close()
+    return storage
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m bot.importer",
-        description="Импорт ключевых слов и источников из файлов",
+        description="Импорт ключевых слов и источников из файлов (для пользователя)",
     )
     subparsers = parser.add_subparsers(dest="kind", required=True)
     for name, help_text in (
@@ -184,6 +162,12 @@ def main(argv: list[str] | None = None) -> int:
     ):
         sub = subparsers.add_parser(name, help=help_text)
         sub.add_argument("file", help="путь к файлу импорта")
+        sub.add_argument(
+            "--user-id",
+            type=int,
+            required=True,
+            help="Telegram user_id, которому импортируются настройки",
+        )
         sub.add_argument(
             "--replace",
             action="store_true",
@@ -197,20 +181,35 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Не удалось прочитать файл: {exc}", file=sys.stderr)
         return 2
 
-    try:
+    async def run() -> ImportResult:
         settings = load_settings(require_token=False)
-        if args.kind == "keywords":
-            result = asyncio.run(_import_keywords_cli(settings, text, args.replace))
-            print(f"Ключевые слова: {result.keywords_summary()}.")
-            print("Если бот уже запущен — отправьте ему /reload или перезапустите.")
-        else:
-            result = import_sources(settings, text, replace=args.replace)
-            print(f"Источники: {result.sources_summary()}.")
-            print(f"Файл: {settings.sources_file_path}")
-            print("Перезапустите бота, чтобы источники применились.")
+        storage = await _sqlite_connect(settings)
+        try:
+            if await storage.get_user(args.user_id) is None:
+                raise ConfigError(
+                    f"пользователь {args.user_id} ещё не писал боту — "
+                    "пусть сначала отправит /start"
+                )
+            if args.kind == "keywords":
+                return await import_keywords(
+                    storage, args.user_id, text, replace=args.replace
+                )
+            return await import_sources(storage, args.user_id, text, replace=args.replace)
+        finally:
+            await storage.close()
+
+    try:
+        result = asyncio.run(run())
     except (ConfigError, ValueError, OSError) as exc:
         print(f"Ошибка импорта: {exc}", file=sys.stderr)
         return 2
+
+    if args.kind == "keywords":
+        print(f"Ключевые слова пользователя {args.user_id}: {result.keywords_summary()}.")
+        print("Если бот запущен — отправьте /reload или перезапустите его.")
+    else:
+        print(f"Источники пользователя {args.user_id}: {result.sources_summary()}.")
+        print("Если бот запущен — отправьте /reload или перезапустите его.")
     return 0
 
 

@@ -1,4 +1,4 @@
-﻿"""Поиск ключевых слов с учётом русской морфологии.
+"""Поиск ключевых слов с учётом русской морфологии.
 
 Сами слова хранятся в базе данных (таблица ``keywords``); этот модуль умеет
 компилировать их в шаблоны и искать в тексте. Файл ``config/keywords.txt``
@@ -75,7 +75,6 @@ class _Pattern:
 
 class _Lemmatizer:
     """Обёртка над pymorphy3 с кэшем: разбор одного токена — дорогая операция."""
-
     def __init__(self) -> None:
         self._morph = None
         self._cache: dict[str, str] = {}
@@ -102,6 +101,18 @@ class _Lemmatizer:
         return result
 
 
+_SHARED_LEMMATIZER: _Lemmatizer | None = None
+
+
+def _get_lemmatizer() -> _Lemmatizer:
+    """Один экземпляр pymorphy3 на процесс: у каждого пользователя свой матчер,
+    но словарь морфологии общий, иначе память растёт с числом пользователей."""
+    global _SHARED_LEMMATIZER
+    if _SHARED_LEMMATIZER is None:
+        _SHARED_LEMMATIZER = _Lemmatizer()
+    return _SHARED_LEMMATIZER
+
+
 class KeywordMatcher:
     """Хранит скомпилированные ключевые слова и ищет их в тексте."""
 
@@ -120,7 +131,7 @@ class KeywordMatcher:
         self.min_token_length = min_token_length
         self.max_text_chars = max_text_chars
         self.case_sensitive_acronyms = case_sensitive_acronyms
-        self._lemmatizer = _Lemmatizer() if morphology else None
+        self._lemmatizer = _get_lemmatizer() if morphology else None
         self._patterns: list[_Pattern] = []
         self._exclusions: list[_Pattern] = []
         if entries is None and self.path is not None:

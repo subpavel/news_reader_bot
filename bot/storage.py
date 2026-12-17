@@ -1,18 +1,18 @@
-"""Хранилище на SQLite (aiosqlite).
+"""Хранилище на SQLite (aiosqlite). Всё личное: у каждого пользователя свои
+ключевые слова и источники.
 
 Таблицы:
-    users          — пользователи Telegram: id, имена, даты активности;
-    subscriptions  — чаты, куда присылать уведомления (кто и когда подписал);
-    keywords       — ключевые слова, исключения и регулярки (кто и когда добавил);
-    posts          — все найденные материалы: текст, ссылка, даты, совпадения;
-    seen_titles    — дедупликация по заголовку между источниками;
-    state          — служебные значения (например, «первый запуск источника»);
-    source_stats   — статистика и последние ошибки по источникам.
+    users         — пользователи Telegram, флаг паузы, признак выданных дефолтов;
+    user_keywords — ключевые слова пользователя (у каждого свои);
+    user_sources  — источники пользователя (у каждого свои);
+    posts         — найденные материалы пользователя: текст, ссылка, совпадения;
+    seen_titles   — дедупликация по заголовку в рамках пользователя;
+    state         — служебные значения (базовый опрос источников);
+    source_stats  — статистика и ошибки по источникам пользователей.
 
-Почему SQLite: один процесс-бот, низкая интенсивность записи (десятки
-материалов в день), нет отдельного сервера и паролей, резервная копия —
-это файл. Схема написана обычным SQL, при росте нагрузки её несложно
-перенести на PostgreSQL.
+Почему SQLite: один процесс-бот, низкая интенсивность записи, нет отдельного
+сервера и паролей, резервная копия — файл. Схема обычным SQL, при росте
+нагрузки переносится на PostgreSQL.
 """
 
 from __future__ import annotations
@@ -29,43 +29,64 @@ from typing import Any
 
 import aiosqlite
 
+from .config import SourceConfig
 from .keywords import EXCLUDE_PREFIX, REGEX_PREFIX, normalize_phrase
 from .models import NewsItem
 
 logger = logging.getLogger(__name__)
 
-SCHEMA = """
+USERS_TABLE = """
 CREATE TABLE IF NOT EXISTS users (
-    user_id       INTEGER PRIMARY KEY,
-    username      TEXT,
-    first_name    TEXT,
-    last_name     TEXT,
-    first_seen_at TEXT NOT NULL,
-    last_seen_at  TEXT NOT NULL,
-    events_count  INTEGER NOT NULL DEFAULT 0
+    user_id         INTEGER PRIMARY KEY,
+    username        TEXT,
+    first_name      TEXT,
+    last_name       TEXT,
+    first_seen_at   TEXT NOT NULL,
+    last_seen_at    TEXT NOT NULL,
+    events_count    INTEGER NOT NULL DEFAULT 0,
+    paused          INTEGER NOT NULL DEFAULT 0,
+    defaults_seeded INTEGER NOT NULL DEFAULT 0
 );
+"""
 
-CREATE TABLE IF NOT EXISTS subscriptions (
-    chat_id   INTEGER PRIMARY KEY,
-    chat_type TEXT,
-    title     TEXT,
-    added_by  INTEGER,
-    added_at  TEXT NOT NULL,
-    active    INTEGER NOT NULL DEFAULT 1
-);
-
-CREATE TABLE IF NOT EXISTS keywords (
+USER_KEYWORDS_TABLE = """
+CREATE TABLE IF NOT EXISTS user_keywords (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL,
     phrase     TEXT NOT NULL,
-    normalized TEXT NOT NULL UNIQUE,
+    normalized TEXT NOT NULL,
     kind       TEXT NOT NULL DEFAULT 'keyword',
-    created_by INTEGER,
     created_at TEXT NOT NULL,
-    active     INTEGER NOT NULL DEFAULT 1
+    active     INTEGER NOT NULL DEFAULT 1,
+    UNIQUE (user_id, normalized)
 );
+"""
 
+USER_SOURCES_TABLE = """
+CREATE TABLE IF NOT EXISTS user_sources (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id      INTEGER NOT NULL,
+    source_id    TEXT NOT NULL,
+    type         TEXT NOT NULL,
+    title        TEXT,
+    enabled      INTEGER NOT NULL DEFAULT 1,
+    url          TEXT,
+    query        TEXT,
+    username     TEXT,
+    chat_id      TEXT,
+    interval_sec INTEGER,
+    max_items    INTEGER NOT NULL DEFAULT 30,
+    window_days  INTEGER NOT NULL DEFAULT 7,
+    language     TEXT NOT NULL DEFAULT 'ru',
+    created_at   TEXT NOT NULL,
+    UNIQUE (user_id, source_id)
+);
+"""
+
+POSTS_TABLE = """
 CREATE TABLE IF NOT EXISTS posts (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id      INTEGER NOT NULL,
     source_id    TEXT NOT NULL,
     source_title TEXT,
     source_kind  TEXT,
@@ -80,18 +101,20 @@ CREATE TABLE IF NOT EXISTS posts (
     is_match     INTEGER NOT NULL DEFAULT 0,
     notified     INTEGER NOT NULL DEFAULT 0,
     notified_at  TEXT,
-    UNIQUE (source_id, uid)
+    UNIQUE (user_id, source_id, uid)
 );
+"""
 
-CREATE INDEX IF NOT EXISTS idx_posts_published ON posts (published_at);
-CREATE INDEX IF NOT EXISTS idx_posts_found ON posts (found_at);
-CREATE INDEX IF NOT EXISTS idx_posts_match ON posts (is_match, published_at);
-
+SEEN_TITLES_TABLE = """
 CREATE TABLE IF NOT EXISTS seen_titles (
-    title_hash TEXT PRIMARY KEY,
-    seen_at    TEXT NOT NULL
+    user_id    INTEGER NOT NULL,
+    title_hash TEXT NOT NULL,
+    seen_at    TEXT NOT NULL,
+    PRIMARY KEY (user_id, title_hash)
 );
+"""
 
+OTHER_TABLES = """
 CREATE TABLE IF NOT EXISTS state (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -107,13 +130,23 @@ CREATE TABLE IF NOT EXISTS source_stats (
 );
 """
 
+INDEXES = """
+CREATE INDEX IF NOT EXISTS idx_posts_user_published ON posts (user_id, published_at);
+CREATE INDEX IF NOT EXISTS idx_posts_user_match ON posts (user_id, is_match, published_at);
+CREATE INDEX IF NOT EXISTS idx_posts_user_source ON posts (user_id, source_id);
+CREATE INDEX IF NOT EXISTS idx_user_keywords_user ON user_keywords (user_id, active);
+CREATE INDEX IF NOT EXISTS idx_user_sources_user ON user_sources (user_id);
+"""
+
+SCHEMA = USERS_TABLE + USER_KEYWORDS_TABLE + USER_SOURCES_TABLE + POSTS_TABLE + SEEN_TITLES_TABLE + OTHER_TABLES
+
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
 def make_title_hash(title: str) -> str:
-    """Нормализованный отпечаток заголовка для кросс-источниковой дедупликации."""
+    """Нормализованный отпечаток заголовка для дедупликации внутри пользователя."""
     normalized = re.sub(r"[^0-9a-zа-яё]+", " ", title.lower().replace("ё", "е")).strip()
     return hashlib.sha1(normalized.encode("utf-8")).hexdigest()
 
@@ -148,47 +181,10 @@ class Storage:
         self._db.row_factory = aiosqlite.Row
         await self._db.executescript(SCHEMA)
         await self._migrate()
+        await self._db.executescript(INDEXES)
         await self._db.execute("PRAGMA journal_mode=WAL")
         await self._db.commit()
         logger.info("База данных открыта: %s", self.path)
-
-    async def _table_exists(self, name: str) -> bool:
-        cursor = await self.db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
-        )
-        return await cursor.fetchone() is not None
-
-    async def _migrate(self) -> None:
-        """Переносит данные из старой схемы (subscribers, seen) в новую."""
-        if await self._table_exists("subscribers"):
-            await self.db.execute(
-                """
-                INSERT OR IGNORE INTO subscriptions (chat_id, title, added_at, active)
-                SELECT chat_id, title, subscribed_at, active FROM subscribers
-                """
-            )
-            await self.db.execute("DROP TABLE subscribers")
-            logger.info("Миграция: subscribers → subscriptions")
-
-        if await self._table_exists("seen"):
-            await self.db.execute(
-                """
-                INSERT OR IGNORE INTO posts
-                    (source_id, uid, title, url, matched, published_at, found_at,
-                     is_match, notified, notified_at, text, search_text,
-                     source_title, source_kind)
-                SELECT source_id, uid, title, url, COALESCE(matched, '[]'),
-                       published_at, found_at,
-                       CASE WHEN matched IS NOT NULL AND matched != '[]' THEN 1 ELSE 0 END,
-                       CASE WHEN matched IS NOT NULL AND matched != '[]' THEN 1 ELSE 0 END,
-                       CASE WHEN matched IS NOT NULL AND matched != '[]' THEN found_at ELSE NULL END,
-                       '', '', '', ''
-                FROM seen
-                """
-            )
-            await self.db.execute("DROP TABLE seen")
-            logger.info("Миграция: seen → posts")
-        await self.db.commit()
 
     async def close(self) -> None:
         if self._db is not None:
@@ -200,6 +196,133 @@ class Storage:
         if self._db is None:
             raise RuntimeError("Storage.connect() не был вызван")
         return self._db
+
+    async def _table_exists(self, name: str) -> bool:
+        cursor = await self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
+        )
+        return await cursor.fetchone() is not None
+
+    async def _columns(self, table: str) -> list[str]:
+        cursor = await self.db.execute(f"PRAGMA table_info({table})")
+        return [str(row["name"]) for row in await cursor.fetchall()]
+
+    async def _ensure_column(self, table: str, name: str, definition: str) -> None:
+        if name not in await self._columns(table):
+            await self.db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+            await self.db.commit()
+
+    async def _migrate(self) -> None:
+        """Переносит данные из старой глобальной схемы в пользовательскую."""
+        await self._ensure_column("users", "paused", "INTEGER NOT NULL DEFAULT 0")
+        await self._ensure_column("users", "defaults_seeded", "INTEGER NOT NULL DEFAULT 0")
+
+        # Старые подписки на чаты → пользователи (только личные чаты).
+        if await self._table_exists("subscriptions"):
+            now = iso(utcnow())
+            cursor = await self.db.execute(
+                "SELECT chat_id, title FROM subscriptions WHERE active = 1 AND chat_id > 0"
+            )
+            for row in await cursor.fetchall():
+                await self.db.execute(
+                    "INSERT OR IGNORE INTO users "
+                    "(user_id, first_name, first_seen_at, last_seen_at, events_count) "
+                    "VALUES (?, ?, ?, ?, 0)",
+                    (int(row["chat_id"]), row["title"], now, now),
+                )
+            await self.db.execute("DROP TABLE subscriptions")
+            await self.db.commit()
+            logger.info("Миграция: subscriptions → users")
+
+        # Глобальные ключевые слова → каждому существующему пользователю.
+        if await self._table_exists("keywords"):
+            cursor = await self.db.execute(
+                "SELECT phrase, normalized, kind FROM keywords WHERE active = 1"
+            )
+            keywords = await cursor.fetchall()
+            cursor = await self.db.execute("SELECT user_id FROM users")
+            users = await cursor.fetchall()
+            now = iso(utcnow())
+            for user in users:
+                for keyword in keywords:
+                    await self.db.execute(
+                        "INSERT OR IGNORE INTO user_keywords "
+                        "(user_id, phrase, normalized, kind, created_at, active) "
+                        "VALUES (?, ?, ?, ?, ?, 1)",
+                        (
+                            int(user["user_id"]),
+                            keyword["phrase"],
+                            keyword["normalized"],
+                            keyword["kind"],
+                            now,
+                        ),
+                    )
+            await self.db.execute("DROP TABLE keywords")
+            await self.db.commit()
+            logger.info("Миграция: keywords → user_keywords")
+
+        if "user_id" not in await self._columns("posts"):
+            await self._rebuild_posts()
+        if "user_id" not in await self._columns("seen_titles"):
+            await self._rebuild_seen_titles()
+        await self.db.commit()
+
+    async def _user_ids_or_zero(self) -> list[int]:
+        cursor = await self.db.execute("SELECT user_id FROM users")
+        user_ids = [int(row["user_id"]) for row in await cursor.fetchall()]
+        return user_ids or [0]
+
+    async def _rebuild_posts(self) -> None:
+        cursor = await self.db.execute("SELECT * FROM posts")
+        rows = await cursor.fetchall()
+        user_ids = await self._user_ids_or_zero()
+        await self.db.execute("ALTER TABLE posts RENAME TO posts_old")
+        await self.db.execute(POSTS_TABLE)
+        for row in rows:
+            for user_id in user_ids:
+                await self.db.execute(
+                    "INSERT OR IGNORE INTO posts "
+                    "(user_id, source_id, source_title, source_kind, uid, title, text, "
+                    " search_text, url, published_at, found_at, matched, is_match, "
+                    " notified, notified_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        user_id,
+                        row["source_id"],
+                        row["source_title"],
+                        row["source_kind"],
+                        row["uid"],
+                        row["title"],
+                        row["text"],
+                        row["search_text"],
+                        row["url"],
+                        row["published_at"],
+                        row["found_at"],
+                        row["matched"],
+                        row["is_match"],
+                        row["notified"],
+                        row["notified_at"],
+                    ),
+                )
+        await self.db.execute("DROP TABLE posts_old")
+        await self.db.commit()
+        logger.info("Миграция: posts получили user_id (%d строк)", len(rows))
+
+    async def _rebuild_seen_titles(self) -> None:
+        cursor = await self.db.execute("SELECT title_hash, seen_at FROM seen_titles")
+        rows = await cursor.fetchall()
+        user_ids = await self._user_ids_or_zero()
+        await self.db.execute("ALTER TABLE seen_titles RENAME TO seen_titles_old")
+        await self.db.execute(SEEN_TITLES_TABLE)
+        for row in rows:
+            for user_id in user_ids:
+                await self.db.execute(
+                    "INSERT OR IGNORE INTO seen_titles (user_id, title_hash, seen_at) "
+                    "VALUES (?, ?, ?)",
+                    (user_id, row["title_hash"], row["seen_at"]),
+                )
+        await self.db.execute("DROP TABLE seen_titles_old")
+        await self.db.commit()
 
     # --- пользователи -------------------------------------------------
 
@@ -228,97 +351,65 @@ class Storage:
             )
             await self.db.commit()
 
+    async def get_user(self, user_id: int) -> dict[str, Any] | None:
+        cursor = await self.db.execute("SELECT * FROM users WHERE user_id = ?", (user_id,))
+        row = await cursor.fetchone()
+        return dict(row) if row else None
+
+    async def user_ids(self) -> list[int]:
+        cursor = await self.db.execute("SELECT user_id FROM users ORDER BY user_id")
+        return [int(row["user_id"]) for row in await cursor.fetchall()]
+
     async def user_count(self) -> int:
         cursor = await self.db.execute("SELECT COUNT(*) AS n FROM users")
         row = await cursor.fetchone()
         return int(row["n"]) if row else 0
 
-    # --- подписки (чаты-получатели) -----------------------------------
-
-    async def add_subscriber(
-        self,
-        chat_id: int,
-        title: str = "",
-        *,
-        chat_type: str | None = None,
-        added_by: int | None = None,
-    ) -> bool:
-        """Подписывает чат. Возвращает True, если подписка появилась заново."""
+    async def set_user_paused(self, user_id: int, paused: bool) -> None:
         async with self._lock:
-            cursor = await self.db.execute(
-                "SELECT active FROM subscriptions WHERE chat_id = ?", (chat_id,)
-            )
-            row = await cursor.fetchone()
-            was_active = row is not None and int(row["active"]) == 1
             await self.db.execute(
-                """
-                INSERT INTO subscriptions (chat_id, chat_type, title, added_by, added_at, active)
-                VALUES (?, ?, ?, ?, ?, 1)
-                ON CONFLICT(chat_id) DO UPDATE SET
-                    chat_type = COALESCE(excluded.chat_type, subscriptions.chat_type),
-                    title = excluded.title,
-                    added_by = CASE WHEN subscriptions.active = 0
-                                    THEN excluded.added_by ELSE subscriptions.added_by END,
-                    added_at = CASE WHEN subscriptions.active = 0
-                                    THEN excluded.added_at ELSE subscriptions.added_at END,
-                    active = 1
-                """,
-                (chat_id, chat_type, title, added_by, iso(utcnow())),
+                "UPDATE users SET paused = ? WHERE user_id = ?", (1 if paused else 0, user_id)
             )
             await self.db.commit()
-        return not was_active
 
-    async def remove_subscriber(self, chat_id: int) -> bool:
+    async def is_user_paused(self, user_id: int) -> bool:
+        cursor = await self.db.execute("SELECT paused FROM users WHERE user_id = ?", (user_id,))
+        row = await cursor.fetchone()
+        return bool(row and int(row["paused"]))
+
+    async def mark_defaults_seeded(self, user_id: int) -> None:
         async with self._lock:
-            cursor = await self.db.execute(
-                "UPDATE subscriptions SET active = 0 WHERE chat_id = ? AND active = 1",
-                (chat_id,),
+            await self.db.execute(
+                "UPDATE users SET defaults_seeded = 1 WHERE user_id = ?", (user_id,)
             )
             await self.db.commit()
-            return cursor.rowcount > 0
 
-    async def deactivate_subscriber(self, chat_id: int) -> None:
-        await self.remove_subscriber(chat_id)
+    # --- ключевые слова пользователя ----------------------------------
 
-    async def subscribers(self) -> list[int]:
-        cursor = await self.db.execute(
-            "SELECT chat_id FROM subscriptions WHERE active = 1 ORDER BY chat_id"
-        )
-        rows = await cursor.fetchall()
-        return [int(row["chat_id"]) for row in rows]
-
-    async def subscriber_count(self) -> int:
-        cursor = await self.db.execute(
-            "SELECT COUNT(*) AS n FROM subscriptions WHERE active = 1"
-        )
-        row = await cursor.fetchone()
-        return int(row["n"]) if row else 0
-
-    # --- ключевые слова -----------------------------------------------
-
-    async def keyword_count(self, *, include_inactive: bool = False) -> int:
-        query = "SELECT COUNT(*) AS n FROM keywords"
+    async def keyword_count(self, user_id: int, *, include_inactive: bool = False) -> int:
+        query = "SELECT COUNT(*) AS n FROM user_keywords WHERE user_id = ?"
         if not include_inactive:
-            query += " WHERE active = 1"
-        cursor = await self.db.execute(query)
+            query += " AND active = 1"
+        cursor = await self.db.execute(query, (user_id,))
         row = await cursor.fetchone()
         return int(row["n"]) if row else 0
 
-    async def keyword_labels(self, *, active_only: bool = True) -> list[str]:
-        query = "SELECT phrase FROM keywords"
+    async def keyword_labels(self, user_id: int, *, active_only: bool = True) -> list[str]:
+        query = "SELECT phrase FROM user_keywords WHERE user_id = ?"
         if active_only:
-            query += " WHERE active = 1"
+            query += " AND active = 1"
         query += " ORDER BY id"
-        cursor = await self.db.execute(query)
-        rows = await cursor.fetchall()
-        return [str(row["phrase"]) for row in rows]
+        cursor = await self.db.execute(query, (user_id,))
+        return [str(row["phrase"]) for row in await cursor.fetchall()]
 
-    async def list_keywords(self) -> list[dict[str, Any]]:
-        cursor = await self.db.execute("SELECT * FROM keywords ORDER BY id")
+    async def list_keywords(self, user_id: int) -> list[dict[str, Any]]:
+        cursor = await self.db.execute(
+            "SELECT * FROM user_keywords WHERE user_id = ? ORDER BY id", (user_id,)
+        )
         return [dict(row) for row in await cursor.fetchall()]
 
-    async def add_keyword(self, phrase: str, created_by: int | None = None) -> bool:
-        """Добавляет слово. False — если такое уже активно."""
+    async def add_keyword(self, user_id: int, phrase: str) -> bool:
+        """Добавляет слово пользователю. False — если такое уже активно."""
         phrase = " ".join(phrase.split()).strip()
         if not phrase:
             return False
@@ -327,21 +418,23 @@ class Storage:
         now = iso(utcnow())
         async with self._lock:
             cursor = await self.db.execute(
-                "SELECT id, active FROM keywords WHERE normalized = ?", (normalized,)
+                "SELECT id, active FROM user_keywords WHERE user_id = ? AND normalized = ?",
+                (user_id, normalized),
             )
             row = await cursor.fetchone()
             if row is None:
                 await self.db.execute(
-                    "INSERT INTO keywords (phrase, normalized, kind, created_by, created_at, active) "
+                    "INSERT INTO user_keywords "
+                    "(user_id, phrase, normalized, kind, created_at, active) "
                     "VALUES (?, ?, ?, ?, ?, 1)",
-                    (phrase, normalized, kind, created_by, now),
+                    (user_id, phrase, normalized, kind, now),
                 )
                 added = True
             elif int(row["active"]) == 0:
                 await self.db.execute(
-                    "UPDATE keywords SET active = 1, phrase = ?, kind = ?, "
-                    "created_by = ?, created_at = ? WHERE id = ?",
-                    (phrase, kind, created_by, now, int(row["id"])),
+                    "UPDATE user_keywords SET active = 1, phrase = ?, kind = ?, created_at = ? "
+                    "WHERE id = ?",
+                    (phrase, kind, now, int(row["id"])),
                 )
                 added = True
             else:
@@ -349,30 +442,132 @@ class Storage:
             await self.db.commit()
         return added
 
-    async def remove_keyword(self, phrase: str) -> bool:
+    async def remove_keyword(self, user_id: int, phrase: str) -> bool:
         normalized = normalize_phrase(phrase)
         async with self._lock:
-            cursor = await self.db.execute(
-                "UPDATE keywords SET active = 0 WHERE normalized = ? AND active = 1",
-                (normalized,),
-            )
+            for candidate in (normalized, f"!{normalized}"):
+                cursor = await self.db.execute(
+                    "UPDATE user_keywords SET active = 0 "
+                    "WHERE user_id = ? AND normalized = ? AND active = 1",
+                    (user_id, candidate),
+                )
+                if cursor.rowcount > 0:
+                    await self.db.commit()
+                    return True
             await self.db.commit()
-            return cursor.rowcount > 0
+            return False
 
-    async def seed_keywords(
-        self, labels: Iterable[str], created_by: int | None = None
-    ) -> int:
-        """Начальное наполнение из файла — только если таблица пуста."""
-        if await self.keyword_count(include_inactive=True) > 0:
+    async def seed_keywords(self, user_id: int, labels: Iterable[str]) -> int:
+        """Начальное наполнение слов пользователя — только если их ещё нет."""
+        if await self.keyword_count(user_id, include_inactive=True) > 0:
             return 0
         inserted = 0
         for label in labels:
             label = " ".join(label.split()).strip()
-            if label and await self.add_keyword(label, created_by):
+            if label and await self.add_keyword(user_id, label):
                 inserted += 1
         return inserted
 
-    # --- посты ---------------------------------------------------------
+    # --- источники пользователя ---------------------------------------
+
+    @staticmethod
+    def _source_from_row(row: aiosqlite.Row) -> SourceConfig:
+        return SourceConfig.model_validate(
+            {
+                "id": row["source_id"],
+                "type": row["type"],
+                "title": row["title"] or "",
+                "enabled": bool(row["enabled"]),
+                "url": row["url"],
+                "query": row["query"],
+                "username": row["username"],
+                "chat_id": row["chat_id"],
+                "interval_sec": row["interval_sec"],
+                "max_items": int(row["max_items"]),
+                "window_days": int(row["window_days"]),
+                "language": row["language"] or "ru",
+            }
+        )
+
+    async def add_user_source(self, user_id: int, cfg: SourceConfig) -> bool:
+        """Добавляет или обновляет источник пользователя. True — если новый."""
+        now = iso(utcnow())
+        async with self._lock:
+            cursor = await self.db.execute(
+                "SELECT 1 FROM user_sources WHERE user_id = ? AND source_id = ?",
+                (user_id, cfg.id),
+            )
+            exists = await cursor.fetchone() is not None
+            await self.db.execute(
+                """
+                INSERT INTO user_sources
+                    (user_id, source_id, type, title, enabled, url, query,
+                     username, chat_id, interval_sec, max_items, window_days,
+                     language, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, source_id) DO UPDATE SET
+                    type = excluded.type,
+                    title = excluded.title,
+                    enabled = excluded.enabled,
+                    url = excluded.url,
+                    query = excluded.query,
+                    username = excluded.username,
+                    chat_id = excluded.chat_id,
+                    interval_sec = excluded.interval_sec,
+                    max_items = excluded.max_items,
+                    window_days = excluded.window_days,
+                    language = excluded.language
+                """,
+                (
+                    user_id,
+                    cfg.id,
+                    cfg.type,
+                    cfg.title,
+                    int(cfg.enabled),
+                    cfg.url,
+                    cfg.query,
+                    cfg.username,
+                    cfg.chat_id,
+                    cfg.interval_sec,
+                    cfg.max_items,
+                    cfg.window_days,
+                    cfg.language,
+                    now,
+                ),
+            )
+            await self.db.commit()
+        return not exists
+
+    async def remove_user_source(self, user_id: int, source_id: str) -> bool:
+        async with self._lock:
+            cursor = await self.db.execute(
+                "DELETE FROM user_sources WHERE user_id = ? AND source_id = ?",
+                (user_id, source_id),
+            )
+            await self.db.commit()
+            return cursor.rowcount > 0
+
+    async def user_sources(self, user_id: int) -> list[SourceConfig]:
+        cursor = await self.db.execute(
+            "SELECT * FROM user_sources WHERE user_id = ? ORDER BY id", (user_id,)
+        )
+        rows = await cursor.fetchall()
+        sources: list[SourceConfig] = []
+        for row in rows:
+            try:
+                sources.append(self._source_from_row(row))
+            except Exception:  # pragma: no cover - защита от битой записи в БД
+                logger.exception("Некорректный источник %s у пользователя %s", row["source_id"], user_id)
+        return sources
+
+    async def user_source_count(self, user_id: int) -> int:
+        cursor = await self.db.execute(
+            "SELECT COUNT(*) AS n FROM user_sources WHERE user_id = ?", (user_id,)
+        )
+        row = await cursor.fetchone()
+        return int(row["n"]) if row else 0
+
+    # --- посты пользователя --------------------------------------------
 
     @staticmethod
     def _post_dict(row: aiosqlite.Row) -> dict[str, Any]:
@@ -382,6 +577,7 @@ class Storage:
             matched = []
         return {
             "id": row["id"],
+            "user_id": row["user_id"],
             "source_id": row["source_id"],
             "source_title": row["source_title"] or "",
             "source_kind": row["source_kind"] or "",
@@ -396,30 +592,33 @@ class Storage:
             "notified": bool(row["notified"]),
         }
 
-    async def post_exists(self, source_id: str, uid: str) -> bool:
+    async def post_exists(self, user_id: int, source_id: str, uid: str) -> bool:
         cursor = await self.db.execute(
-            "SELECT 1 FROM posts WHERE source_id = ? AND uid = ?", (source_id, uid)
+            "SELECT 1 FROM posts WHERE user_id = ? AND source_id = ? AND uid = ?",
+            (user_id, source_id, uid),
         )
         return await cursor.fetchone() is not None
 
     async def save_post(
         self,
+        user_id: int,
         item: NewsItem,
         matched: list[str] | None = None,
         search_text: str = "",
     ) -> int:
-        """Сохраняет материал. Повторный (source_id, uid) игнорируется."""
+        """Сохраняет материал пользователя. Повтор игнорируется."""
         matched = matched if matched is not None else item.matched
         async with self._lock:
             cursor = await self.db.execute(
                 """
                 INSERT OR IGNORE INTO posts
-                    (source_id, source_title, source_kind, uid, title, text,
+                    (user_id, source_id, source_title, source_kind, uid, title, text,
                      search_text, url, published_at, found_at, matched,
                      is_match, notified, notified_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)
                 """,
                 (
+                    user_id,
                     item.source_id,
                     item.source_title[:200],
                     item.source_kind,
@@ -438,87 +637,89 @@ class Storage:
             if cursor.lastrowid:
                 return int(cursor.lastrowid)
             cursor = await self.db.execute(
-                "SELECT id FROM posts WHERE source_id = ? AND uid = ?",
-                (item.source_id, item.uid),
+                "SELECT id FROM posts WHERE user_id = ? AND source_id = ? AND uid = ?",
+                (user_id, item.source_id, item.uid),
             )
             row = await cursor.fetchone()
             return int(row["id"]) if row else 0
 
-    async def mark_notified(self, source_id: str, uid: str) -> None:
+    async def mark_notified(self, user_id: int, source_id: str, uid: str) -> None:
         async with self._lock:
             await self.db.execute(
                 "UPDATE posts SET notified = 1, notified_at = ? "
-                "WHERE source_id = ? AND uid = ?",
-                (iso(utcnow()), source_id, uid),
+                "WHERE user_id = ? AND source_id = ? AND uid = ?",
+                (iso(utcnow()), user_id, source_id, uid),
             )
             await self.db.commit()
 
-    async def post_count(self) -> int:
-        cursor = await self.db.execute("SELECT COUNT(*) AS n FROM posts")
+    async def post_count(self, user_id: int) -> int:
+        cursor = await self.db.execute(
+            "SELECT COUNT(*) AS n FROM posts WHERE user_id = ?", (user_id,)
+        )
         row = await cursor.fetchone()
         return int(row["n"]) if row else 0
 
-    async def match_count(self) -> int:
-        cursor = await self.db.execute("SELECT COUNT(*) AS n FROM posts WHERE is_match = 1")
+    async def match_count(self, user_id: int) -> int:
+        cursor = await self.db.execute(
+            "SELECT COUNT(*) AS n FROM posts WHERE user_id = ? AND is_match = 1", (user_id,)
+        )
         row = await cursor.fetchone()
         return int(row["n"]) if row else 0
 
-    async def stats(self) -> dict[str, int]:
+    async def stats(self, user_id: int) -> dict[str, int]:
         return {
-            "users": await self.user_count(),
-            "subscriptions": await self.subscriber_count(),
-            "keywords": await self.keyword_count(),
-            "posts": await self.post_count(),
-            "matches": await self.match_count(),
+            "keywords": await self.keyword_count(user_id),
+            "sources": await self.user_source_count(user_id),
+            "posts": await self.post_count(user_id),
+            "matches": await self.match_count(user_id),
         }
 
-    async def matches_since(self, since: datetime) -> list[dict[str, Any]]:
-        """Упоминания за период (для дневной сводки)."""
+    async def matches_since(self, user_id: int, since: datetime) -> list[dict[str, Any]]:
+        """Упоминания пользователя за период (для дневной сводки)."""
         cursor = await self.db.execute(
             """
             SELECT * FROM posts
-            WHERE is_match = 1 AND COALESCE(published_at, found_at) >= ?
+            WHERE user_id = ? AND is_match = 1
+              AND COALESCE(published_at, found_at) >= ?
             ORDER BY COALESCE(published_at, found_at) DESC
             """,
-            (iso(since),),
+            (user_id, iso(since)),
         )
         return [self._post_dict(row) for row in await cursor.fetchall()]
 
     async def search_posts(
         self,
+        user_id: int,
         tokens: list[str],
         *,
         limit: int = 10,
         matches_only: bool = False,
     ) -> list[dict[str, Any]]:
-        """Поиск по сохранённым постам: все слова запроса должны встретиться.
-
-        ``tokens`` — уже лемматизированные слова (см. KeywordMatcher.lemmatize_tokens).
-        """
-        where: list[str] = []
-        params: list[Any] = []
+        """Поиск по сохранённым постам пользователя (уже лемматизированные токены)."""
+        where: list[str] = ["user_id = ?"]
+        params: list[Any] = [user_id]
         if matches_only:
             where.append("is_match = 1")
         for token in tokens:
             where.append("instr(' ' || search_text || ' ', ?) > 0")
             params.append(f" {token} ")
-        query = "SELECT * FROM posts"
-        if where:
-            query += " WHERE " + " AND ".join(where)
+        query = "SELECT * FROM posts WHERE " + " AND ".join(where)
         query += " ORDER BY COALESCE(published_at, found_at) DESC LIMIT ?"
         params.append(int(limit))
         cursor = await self.db.execute(query, params)
         return [self._post_dict(row) for row in await cursor.fetchall()]
 
     async def recent_posts(
-        self, *, limit: int = 10, matches_only: bool = True
+        self, user_id: int, *, limit: int = 10, matches_only: bool = True
     ) -> list[dict[str, Any]]:
-        where = " WHERE is_match = 1" if matches_only else ""
+        where = "user_id = ?"
+        if matches_only:
+            where += " AND is_match = 1"
         cursor = await self.db.execute(
-            "SELECT * FROM posts"
+            "SELECT * FROM posts WHERE "
             + where
             + " ORDER BY COALESCE(published_at, found_at) DESC LIMIT ?",
-            (int(limit),),
+            (user_id, int(limit)),
         )
         return [self._post_dict(row) for row in await cursor.fetchall()]
 
@@ -542,27 +743,26 @@ class Storage:
             await self.db.commit()
         return len(updates)
 
-    # --- дедупликация по заголовку ------------------------------------
+    # --- дедупликация по заголовку (в рамках пользователя) ------------
 
-    async def is_title_seen(self, title_hash: str) -> bool:
+    async def is_title_seen(self, user_id: int, title_hash: str) -> bool:
         cursor = await self.db.execute(
-            "SELECT 1 FROM seen_titles WHERE title_hash = ?", (title_hash,)
+            "SELECT 1 FROM seen_titles WHERE user_id = ? AND title_hash = ?",
+            (user_id, title_hash),
         )
         return await cursor.fetchone() is not None
 
-    async def mark_title_seen(self, title_hash: str) -> None:
+    async def mark_title_seen(self, user_id: int, title_hash: str) -> None:
         async with self._lock:
             await self.db.execute(
-                "INSERT OR IGNORE INTO seen_titles (title_hash, seen_at) VALUES (?, ?)",
-                (title_hash, iso(utcnow())),
+                "INSERT OR IGNORE INTO seen_titles (user_id, title_hash, seen_at) "
+                "VALUES (?, ?, ?)",
+                (user_id, title_hash, iso(utcnow())),
             )
             await self.db.commit()
 
     async def cleanup_history(self, ttl_days: int) -> int:
-        """Удаляет старые материалы, не являющиеся упоминаниями.
-
-        Упоминания хранятся бессрочно — ради поиска по истории.
-        """
+        """Удаляет старые материалы, не являющиеся упоминаниями, у всех пользователей."""
         if ttl_days <= 0:
             return 0
         threshold = iso(utcnow() - timedelta(days=ttl_days))
@@ -594,7 +794,7 @@ class Storage:
 
     async def record_poll(
         self,
-        source_id: str,
+        stats_key: str,
         *,
         ok: bool,
         fetched: int,
@@ -619,7 +819,7 @@ class Storage:
                     matched_total = source_stats.matched_total + excluded.matched_total
                 """,
                 (
-                    source_id,
+                    stats_key,
                     now if ok else None,
                     None if ok else now,
                     None if ok else (error or "")[:500],
@@ -634,10 +834,13 @@ class Storage:
         rows = await cursor.fetchall()
         return {str(row["source_id"]): dict(row) for row in rows}
 
-    async def totals(self) -> dict[str, int]:
+    async def totals(self, user_id: int) -> dict[str, int]:
+        prefix = f"{user_id}:%"
         cursor = await self.db.execute(
-            "SELECT COALESCE(SUM(fetched_total), 0) AS f, COALESCE(SUM(matched_total), 0) AS m "
-            "FROM source_stats"
+            "SELECT COALESCE(SUM(fetched_total), 0) AS f, "
+            "COALESCE(SUM(matched_total), 0) AS m "
+            "FROM source_stats WHERE source_id LIKE ?",
+            (prefix,),
         )
         row = await cursor.fetchone()
         return {"fetched": int(row["f"]), "matched": int(row["m"])}
