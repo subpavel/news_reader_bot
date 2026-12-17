@@ -3,7 +3,7 @@
 Источники настройки (в порядке возрастания приоритета):
 1. ``config/config.yaml`` — основной файл;
 2. переменные окружения — перекрывают отдельные параметры
-   (токен, прокси, админы, путь к БД и т.п.).
+   (токен, прокси, путь к БД и т.п.).
 """
 
 from __future__ import annotations
@@ -243,10 +243,6 @@ class AppSettings(BaseModel):
     dedupe_by_title: bool = True
     http_timeout: int = 30
     user_agent: str = DEFAULT_USER_AGENT
-
-    # Устаревшее поле: раньше задавало администраторов. Оставлено для
-    # совместимости конфигов, но ни на что не влияет.
-    admin_ids: list[int] = Field(default_factory=list)
 
     keywords: KeywordSettings = Field(default_factory=KeywordSettings)
     telegram: TelegramSettings = Field(default_factory=TelegramSettings)
