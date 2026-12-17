@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import ssl
 from datetime import datetime, timedelta, timezone
 
 import aiohttp
+import certifi
 
 from .config import AppSettings
 from .keywords import KeywordMatcher
@@ -65,6 +67,9 @@ class Monitor:
         self._session = aiohttp.ClientSession(
             headers={"User-Agent": self.settings.user_agent},
             timeout=aiohttp.ClientTimeout(total=self.settings.http_timeout),
+            # certifi: на Windows/без системных сертификатов cbr.ru и другие
+            # сайты с неполной цепочкой иначе падают на проверке TLS.
+            connector=aiohttp.TCPConnector(ssl=ssl.create_default_context(cafile=certifi.where())),
         )
         self._stop.clear()
         for source in self.sources:

@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ssl
 import sys
 
 import aiohttp
+import certifi
 
 from .config import ConfigError, load_settings
 from .keywords import KeywordMatcher, read_keyword_lines
@@ -47,7 +49,10 @@ async def check(source_id: str | None, full: bool) -> int:
         print("Источники не найдены")
         return 1
 
-    async with aiohttp.ClientSession(headers={"User-Agent": settings.user_agent}) as session:
+    async with aiohttp.ClientSession(
+        headers={"User-Agent": settings.user_agent},
+        connector=aiohttp.TCPConnector(ssl=ssl.create_default_context(cafile=certifi.where())),
+    ) as session:
         for source in sources:
             if source.cfg.type == "telegram":
                 print(f"\n=== {source.title} [{source.id}] — наполняется апдейтами, пропуск")

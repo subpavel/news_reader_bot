@@ -92,9 +92,9 @@ def test_google_news_title_suffix_stripped(workdir: Path) -> None:
 
 
 POST_HTML = """
-<div class="tgme_widget_message" data-post="marythebond/5598">
+<div class="tgme_widget_message" data-post="example_channel/5598">
   <div class="tgme_widget_message_text js-message_text">дефолт провела встречу<br/>с Минфином</div>
-  <a class="tgme_widget_message_date" href="https://t.me/marythebond/5598">
+  <a class="tgme_widget_message_date" href="https://t.me/example_channel/5598">
     <time datetime="2026-12-12T20:00:00+00:00"></time>
   </a>
 </div>
@@ -104,15 +104,15 @@ POST_HTML = """
 def test_telegram_web_post_parsing(workdir: Path) -> None:
     settings = make_settings(workdir / "kw.txt")
     source = TelegramWebSource(
-        SourceConfig(id="tg", type="telegram_web", title="Канал", username="marythebond"),
+        SourceConfig(id="tg", type="telegram_web", title="Канал", username="example_channel"),
         settings,
     )
     soup = BeautifulSoup(POST_HTML, "lxml")
     post = soup.select_one("div.tgme_widget_message[data-post]")
     item = source._parse_post(post, "Канал")
     assert item is not None
-    assert item.uid == "marythebond/5598"
-    assert item.url == "https://t.me/marythebond/5598"
+    assert item.uid == "example_channel/5598"
+    assert item.url == "https://t.me/example_channel/5598"
     assert "дефолт провела встречу" in item.text
     assert item.published_at is not None
 
@@ -120,11 +120,11 @@ def test_telegram_web_post_parsing(workdir: Path) -> None:
 def test_telegram_web_skips_textless_posts(workdir: Path) -> None:
     settings = make_settings(workdir / "kw.txt")
     source = TelegramWebSource(
-        SourceConfig(id="tg", type="telegram_web", title="Канал", username="marythebond"),
+        SourceConfig(id="tg", type="telegram_web", title="Канал", username="example_channel"),
         settings,
     )
     soup = BeautifulSoup(
-        '<div class="tgme_widget_message" data-post="marythebond/1"></div>', "lxml"
+        '<div class="tgme_widget_message" data-post="example_channel/1"></div>', "lxml"
     )
     assert source._parse_post(soup.select_one("div"), "Канал") is None
 

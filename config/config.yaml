@@ -90,13 +90,6 @@ sources:
     interval_sec: 900
     max_items: 40
 
-  - id: tg-marythebond
-    type: telegram_web
-    title: Telegram · Манька Аблигация
-    username: marythebond
-    interval_sec: 180
-    max_items: 20
-
   # Telegram-чат: бот должен быть добавлен в чат.
   # Для публичного чата достаточно @username; для приватного — числовой
   # chat_id (узнать: добавить бота и отправить /id в чате).
@@ -128,13 +121,37 @@ sources:
     interval_sec: 600
     max_items: 40
 
-  # Примеры, которые можно включить при необходимости:
-  # - id: kommersant
-  #   type: rss
-  #   title: Коммерсантъ
-  #   url: https://www.kommersant.ru/RSS/news.xml
-  #
-  # - id: cbr
-  #   type: rss
-  #   title: Банк России
-  #   url: https://www.cbr.ru/rss/eventrss
+  - id: kommersant
+    type: rss
+    title: Коммерсантъ
+    url: https://www.kommersant.ru/RSS/news.xml
+    interval_sec: 600
+    max_items: 40
+
+  # --- Профильные и регулятор ----------------------------------------------
+  - id: frankmedia
+    type: rss
+    title: Frank Media
+    # Профильное издание о долговом рынке и облигациях.
+    url: https://frankmedia.ru/feed
+    interval_sec: 600
+    max_items: 40
+
+  - id: cbr
+    type: rss
+    title: Банк России
+    # Пресс-релизы и комментарии регулятора.
+    url: https://www.cbr.ru/rss/eventrss
+    interval_sec: 900
+    max_items: 30
+
+  - id: smart-lab
+    type: rss
+    title: Smart-Lab
+    # Сообщество частных инвесторов: обсуждения дефолтов и эмитентов.
+    url: https://smart-lab.ru/rss/
+    interval_sec: 900
+    max_items: 40
+
+  # Добавить свой источник: скопируйте блок и укажите уникальный id.
+  # Другие типы источников (Telegram-канал, Google News) описаны в README.

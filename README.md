@@ -280,11 +280,10 @@ sources:
     title: Дзен
     interval_sec: 600
 
-  - id: tg-marythebond
-    type: telegram_web
-    title: Telegram · Манька Аблигация
-    username: marythebond
-    interval_sec: 180
+  - id: google-news
+    type: google_news
+    title: Google News
+    interval_sec: 900
 
   - id: tg-goodbonds-chat
     type: telegram
@@ -295,10 +294,24 @@ sources:
     type: rss
     title: Интерфакс
     url: https://www.interfax.ru/rss.asp
+    interval_sec: 600
+
+  - id: frankmedia
+    type: rss
+    title: Frank Media
+    url: https://frankmedia.ru/feed
+    interval_sec: 600
+
+  - id: cbr
+    type: rss
+    title: Банк России
+    url: https://www.cbr.ru/rss/eventrss
+    interval_sec: 900
 ```
 
-В комплекте включены: Дзен, Google News, «Манька Аблигация», чат Good Bonds,
-Интерфакс, РБК, Ведомости. Коммерсантъ и Банк России — в комментариях.
+В комплекте включены: Дзен, Google News, чат Good Bonds, Интерфакс, РБК,
+Ведомости, Коммерсантъ, Frank Media, Банк России и Smart-Lab — всё важное
+для рынка облигаций России.
 
 ### Как добавить источник
 
