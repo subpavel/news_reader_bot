@@ -13,6 +13,10 @@ log_level: INFO
 # Значение можно переопределить переменной DATABASE_PATH в .env.
 database_path: data/bot.sqlite3
 
+# Файл импортированных источников (создаётся /import_sources или CLI-импортом).
+# Источники из него перекрывают список ниже по id и дополняют его.
+sources_file: config/sources.yaml
+
 # Как часто опрашивать источники, если у источника не задан свой interval_sec.
 poll_interval_sec: 300
 

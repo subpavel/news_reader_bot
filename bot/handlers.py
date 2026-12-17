@@ -1,4 +1,4 @@
-﻿"""Команды бота и обработка сообщений из отслеживаемых чатов."""
+"""Команды бота и обработка сообщений из отслеживаемых чатов."""
 
 from __future__ import annotations
 
@@ -23,7 +23,8 @@ from aiogram.types import (
     TelegramObject,
 )
 
-from .config import AppSettings
+from .config import AppSettings, ConfigError, decode_text
+from .importer import import_keywords, import_sources
 from .keywords import KeywordMatcher
 from .models import NewsItem
 from .monitor import Monitor
@@ -38,6 +39,7 @@ KEYWORDS_PER_PAGE = 6
 DIGEST_COOLDOWN_SEC = 30
 MAX_KEYWORD_LEN = 200
 SEARCH_LIMIT = 10
+MAX_IMPORT_FILE_BYTES = 512 * 1024
 
 
 @dataclass
@@ -53,6 +55,11 @@ class BotContext:
 
 class KeywordStates(StatesGroup):
     adding = State()
+
+
+class ImportStates(StatesGroup):
+    keywords = State()
+    sources = State()
 
 
 class UserTracker(BaseMiddleware):
@@ -260,6 +267,105 @@ def build_router(ctx: BotContext) -> Router:
         await state.clear()
         await add_keyword_reply(message, text)
 
+    # --- импорт файлов (FSM) -------------------------------------------
+
+    async def _download_text(message: Message) -> str | None:
+        document = message.document
+        if document is None:
+            await message.answer("Нужен файл документом, а не текстом.")
+            return None
+        if document.file_size and document.file_size > MAX_IMPORT_FILE_BYTES:
+            await message.answer(
+                f"Файл слишком большой: максимум {MAX_IMPORT_FILE_BYTES // 1024} КБ."
+            )
+            return None
+        buffer = await ctx.bot.download(document)
+        if buffer is None:
+            await message.answer("Не удалось скачать файл.")
+            return None
+        return decode_text(buffer.read())
+
+    @router.message(ImportStates.keywords, F.document)
+    async def process_import_keywords_document(
+        message: Message, state: FSMContext
+    ) -> None:
+        if not await is_admin(message.from_user.id if message.from_user else None):
+            await state.clear()
+            await message.answer("⛔ Только администратор может импортировать ключевые слова.")
+            return
+        state_data = await state.get_data()
+        text = await _download_text(message)
+        if text is None:
+            return
+        try:
+            result = await import_keywords(
+                ctx.storage, text, replace=bool(state_data.get("replace"))
+            )
+        except Exception as exc:  # pragma: no cover
+            logger.exception("Ошибка импорта ключевых слов")
+            await state.clear()
+            await message.answer(f"Не удалось импортировать: {html.escape(str(exc)[:200])}")
+            return
+        await state.clear()
+        await ctx.monitor.reload_keywords()
+        total = len(ctx.matcher.labels()) + len(ctx.matcher.exclusion_labels())
+        await message.answer(
+            f"✅ Импорт ключевых слов: {result.keywords_summary()}.\n"
+            f"Всего активно: {total}.\nСписок: /keywords"
+        )
+
+    @router.message(ImportStates.keywords)
+    async def process_import_keywords_other(message: Message, state: FSMContext) -> None:
+        await state.clear()
+        if message.text and message.text.startswith("/"):
+            await message.answer("Импорт отменён.")
+        else:
+            await message.answer(
+                "Нужен файл .txt документом. Импорт отменён.\n"
+                "Начать заново: /import_keywords"
+            )
+
+    @router.message(ImportStates.sources, F.document)
+    async def process_import_sources_document(message: Message, state: FSMContext) -> None:
+        if not await is_admin(message.from_user.id if message.from_user else None):
+            await state.clear()
+            await message.answer("⛔ Только администратор может импортировать источники.")
+            return
+        state_data = await state.get_data()
+        text = await _download_text(message)
+        if text is None:
+            return
+        try:
+            result = import_sources(
+                ctx.settings, text, replace=bool(state_data.get("replace"))
+            )
+        except ConfigError as exc:
+            await state.clear()
+            await message.answer(f"❌ Ошибка в файле: {html.escape(str(exc)[:500])}")
+            return
+        except Exception as exc:  # pragma: no cover
+            logger.exception("Ошибка импорта источников")
+            await state.clear()
+            await message.answer(f"Не удалось импортировать: {html.escape(str(exc)[:200])}")
+            return
+        await state.clear()
+        await message.answer(
+            f"✅ Источники: {result.sources_summary()}.\n"
+            f"Файл: <code>{html.escape(str(ctx.settings.sources_file_path))}</code>\n\n"
+            "Чтобы изменения применились, перезапустите бота."
+        )
+
+    @router.message(ImportStates.sources)
+    async def process_import_sources_other(message: Message, state: FSMContext) -> None:
+        await state.clear()
+        if message.text and message.text.startswith("/"):
+            await message.answer("Импорт отменён.")
+        else:
+            await message.answer(
+                "Нужен YAML-файл документом. Импорт отменён.\n"
+                "Начать заново: /import_sources"
+            )
+
     # --- базовые команды ---------------------------------------------
 
     @router.message(CommandStart())
@@ -307,6 +413,8 @@ def build_router(ctx: BotContext) -> Router:
             "/check — внеочередная проверка источников\n"
             "/test &lt;текст&gt; — проверить текст на совпадения\n"
             "/demo — прислать пример уведомления\n"
+            "/import_keywords — импорт слов из .txt (админ)\n"
+            "/import_sources — импорт источников из .yaml (админ)\n"
             "/reload — перечитать ключевые слова из базы\n"
             "/pause — приостановить уведомления\n"
             "/resume — возобновить уведомления\n"
@@ -576,6 +684,49 @@ def build_router(ctx: BotContext) -> Router:
             "Например: <code>арест счетов</code>\n"
             "Или нажмите «Отмена» / отправьте /cancel.",
             reply_markup=cancel_keyboard(),
+        )
+
+    @router.message(Command("import_keywords"))
+    async def cmd_import_keywords(
+        message: Message, command: CommandObject, state: FSMContext
+    ) -> None:
+        if not await require_admin(message):
+            return
+        replace = (command.args or "").strip().lower() in {"replace", "заменить"}
+        await state.set_state(ImportStates.keywords)
+        await state.update_data(replace=replace)
+        await message.answer(
+            "📥 Пришлите <b>.txt</b>-файл с ключевыми словами документом.\n\n"
+            "Формат: одна фраза на строку, <code>#</code> — комментарий, "
+            "<code>!</code> — исключение, <code>re:</code> — регулярка.\n"
+            + (
+                "Режим: <b>заменить</b> текущий набор.\n"
+                if replace
+                else "Режим: <b>добавить</b> новые слова (существующие останутся).\n"
+            )
+            + "Отмена — /cancel."
+        )
+
+    @router.message(Command("import_sources"))
+    async def cmd_import_sources(
+        message: Message, command: CommandObject, state: FSMContext
+    ) -> None:
+        if not await require_admin(message):
+            return
+        replace = (command.args or "").strip().lower() in {"replace", "заменить"}
+        await state.set_state(ImportStates.sources)
+        await state.update_data(replace=replace)
+        await message.answer(
+            "📥 Пришлите <b>YAML</b>-файл с источниками документом.\n\n"
+            "Формат: список <code>sources:</code>, поля как в config/config.yaml "
+            "(id, type, title, url / query / username / chat_id, interval_sec).\n"
+            "Пример — <code>config/sources.example.yaml</code>.\n"
+            + (
+                "Режим: <b>заменить</b> импортированный набор.\n"
+                if replace
+                else "Режим: <b>добавить/обновить</b> по id.\n"
+            )
+            + "Отмена — /cancel."
         )
 
     @router.message(Command("del_keyword"))

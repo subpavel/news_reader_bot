@@ -13,7 +13,14 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -29,6 +36,59 @@ DEFAULT_USER_AGENT = (
 
 class ConfigError(RuntimeError):
     """Ошибка конфигурации с понятным для человека текстом."""
+
+
+def decode_text(data: bytes) -> str:
+    """Декодирует файл: UTF-8 (с BOM и без), затем cp1251 (Windows-блокнот)."""
+    for encoding in ("utf-8-sig", "utf-8", "cp1251"):
+        try:
+            return data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
+def parse_sources_data(text: str) -> list[SourceConfig]:
+    """Разбирает список источников из YAML (``sources:`` или просто список)."""
+    try:
+        raw = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"ошибка YAML: {exc}") from exc
+
+    if isinstance(raw, dict):
+        if "sources" not in raw:
+            if raw:
+                raise ConfigError("ожидался ключ sources со списком источников")
+            raw = []
+        else:
+            raw = raw.get("sources") or []
+    if raw is None:
+        raw = []
+    if not isinstance(raw, list):
+        raise ConfigError("ожидался список источников: sources: [ ... ]")
+
+    sources: list[SourceConfig] = []
+    seen: set[str] = set()
+    for index, item in enumerate(raw, 1):
+        if not isinstance(item, dict):
+            raise ConfigError(f"источник #{index}: ожидался словарь с полями id/type/...")
+        try:
+            source = SourceConfig.model_validate(item)
+        except ValidationError as exc:
+            raise ConfigError(f"источник #{index}: {exc}") from exc
+        if source.id in seen:
+            raise ConfigError(f"источник #{index}: id={source.id!r} повторяется")
+        seen.add(source.id)
+        sources.append(source)
+    return sources
+
+
+def merge_sources(base: list[SourceConfig], extra: list[SourceConfig]) -> list[SourceConfig]:
+    """Добавляет источники к базовым; источник с тем же id заменяется."""
+    by_id: dict[str, SourceConfig] = {source.id: source for source in base}
+    for source in extra:
+        by_id[source.id] = source
+    return list(by_id.values())
 
 
 def _as_bool(value: Any) -> bool:
@@ -89,6 +149,8 @@ class TelegramSettings(BaseModel):
 
 class SourceConfig(BaseModel):
     """Описание одного источника мониторинга."""
+
+    model_config = ConfigDict(extra="forbid")
 
     id: str
     type: SourceType
@@ -175,6 +237,9 @@ class AppSettings(BaseModel):
     timezone: str = "Europe/Moscow"
     log_level: str = "INFO"
     database_path: str = "data/bot.sqlite3"
+    # Файл импортированных источников: подгружается при старте и перекрывает
+    # источники с тем же id из config.yaml.
+    sources_file: str = "config/sources.yaml"
     config_path: str | None = None
 
     poll_interval_sec: int = 300
@@ -224,6 +289,10 @@ class AppSettings(BaseModel):
         return self.resolve_path(self.database_path)
 
     @property
+    def sources_file_path(self) -> Path:
+        return self.resolve_path(self.sources_file)
+
+    @property
     def enabled_sources(self) -> list[SourceConfig]:
         return [source for source in self.sources if source.enabled]
 
@@ -269,6 +338,8 @@ def _apply_env_overrides(raw: dict[str, Any]) -> dict[str, Any]:
         raw["notify_chat_ids"] = _as_int_list(env["NOTIFY_CHAT_IDS"])
     if env.get("DATABASE_PATH"):
         raw["database_path"] = env["DATABASE_PATH"]
+    if env.get("SOURCES_FILE"):
+        raw["sources_file"] = env["SOURCES_FILE"]
     if env.get("TZ") or env.get("BOT_TIMEZONE"):
         raw["timezone"] = env.get("TZ") or env.get("BOT_TIMEZONE")
     if env.get("LOG_LEVEL"):
@@ -292,7 +363,7 @@ def load_settings(
         raise ConfigError(f"не найден файл конфигурации: {path}")
 
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        raw = yaml.safe_load(decode_text(path.read_bytes())) or {}
     except yaml.YAMLError as exc:
         raise ConfigError(f"ошибка YAML в {path}: {exc}") from exc
 
@@ -306,6 +377,17 @@ def load_settings(
         settings = AppSettings.model_validate(raw)
     except ValidationError as exc:
         raise ConfigError(f"некорректная конфигурация {path}:\n{exc}") from exc
+
+    # Импортированные источники (config/sources.yaml) перекрывают встроенные
+    # по id и дополняют их.
+    imported_path = settings.sources_file_path
+    if imported_path.is_file():
+        try:
+            imported = parse_sources_data(decode_text(imported_path.read_bytes()))
+        except ConfigError as exc:
+            raise ConfigError(f"ошибка в {imported_path}: {exc}") from exc
+        if imported:
+            settings.sources = merge_sources(settings.sources, imported)
 
     if require_token and not settings.telegram.token:
         raise ConfigError(

@@ -1,0 +1,57 @@
+# ---------------------------------------------------------------------------
+# Пример файла импорта источников.
+#
+# Скопируйте нужные блоки в config/sources.yaml или загрузите файл боту
+# командой /import_sources (или через CLI: python -m bot.importer sources FILE).
+# Источники с тем же id перекрывают источники из config/config.yaml.
+#
+# Поля:
+#   id            уникальный идентификатор (обязательно)
+#   type          rss | google_news | dzen | telegram | telegram_web (обязательно)
+#   title         название для уведомлений
+#   enabled       true/false, по умолчанию true
+#   url           для type: rss — адрес ленты
+#   query         для google_news / dzen — поисковый запрос (пусто = из ключевых слов)
+#   username      для telegram_web — имя публичного канала; для telegram — @username
+#   chat_id       для telegram — id чата или @username
+#   interval_sec  период опроса, сек (по умолчанию poll_interval_sec из config.yaml)
+#   max_items     сколько последних материалов брать (по умолчанию 30)
+#   window_days   для google_news / dzen: окно поиска в днях (по умолчанию 7)
+#   language      язык выдачи Google News (по умолчанию ru)
+#
+# Ниже — закомментированные примеры всех типов.
+# ---------------------------------------------------------------------------
+
+sources: []
+
+# - id: example-rss
+#   type: rss
+#   title: Пример RSS-ленты
+#   url: https://example.com/rss
+#   interval_sec: 600
+#   max_items: 40
+#
+# - id: example-google-news
+#   type: google_news
+#   title: Google News (пример)
+#   query: ""            # пусто = запрос из ключевых слов
+#   interval_sec: 900
+#   window_days: 7
+#
+# - id: example-dzen
+#   type: dzen
+#   title: Дзен (пример)
+#   query: ""            # пусто = запрос из ключевых слов
+#   interval_sec: 600
+#   window_days: 30
+#
+# - id: example-telegram-channel
+#   type: telegram_web
+#   title: Публичный Telegram-канал
+#   username: example_channel
+#   interval_sec: 300
+#
+# - id: example-telegram-chat
+#   type: telegram
+#   title: Telegram-чат (бот добавлен в чат)
+#   chat_id: "@example_chat"
