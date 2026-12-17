@@ -268,7 +268,10 @@ def build_router(ctx: BotContext) -> Router:
         if nav:
             rows.append(nav)
         rows.append(
-            [InlineKeyboardButton(text="➕ Добавить слово", callback_data="kw:add")]
+            [
+                InlineKeyboardButton(text="➕ Добавить слово", callback_data="kw:add"),
+                InlineKeyboardButton(text="📥 Импорт", callback_data="kw:import"),
+            ]
         )
         return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -314,13 +317,55 @@ def build_router(ctx: BotContext) -> Router:
         if nav:
             rows.append(nav)
         rows.append(
-            [InlineKeyboardButton(text="➕ Добавить источник", callback_data="src:add")]
+            [
+                InlineKeyboardButton(text="➕ Добавить источник", callback_data="src:add"),
+                InlineKeyboardButton(text="📥 Импорт", callback_data="src:import"),
+            ]
         )
         return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
 
     def cancel_keyboard() -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup(
             inline_keyboard=[[InlineKeyboardButton(text="Отмена", callback_data="kw:cancel")]]
+        )
+
+    def settings_keyboard() -> InlineKeyboardMarkup:
+        return InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(text="➕ Добавить слово", callback_data="kw:add"),
+                    InlineKeyboardButton(text="📥 Импорт слов", callback_data="kw:import"),
+                ],
+                [
+                    InlineKeyboardButton(text="➕ Добавить источник", callback_data="src:add"),
+                    InlineKeyboardButton(text="📥 Импорт источников", callback_data="src:import"),
+                ],
+                [
+                    InlineKeyboardButton(text="📋 Мои слова", callback_data="kw:list"),
+                    InlineKeyboardButton(text="📋 Мои источники", callback_data="src:list"),
+                ],
+                [
+                    InlineKeyboardButton(text="❓ Как настроить", callback_data="setup:help"),
+                ],
+            ]
+        )
+
+    def setup_help_text() -> str:
+        return (
+            "<b>Как настроить мониторинг</b>\n\n"
+            "<b>1. Слова.</b> /keywords → «➕ Добавить слово» (или /add_keyword). "
+            "Добавить сразу несколько: /import_keywords → пришлите слова "
+            "сообщением (по одной фразе на строку) или файлом .txt.\n\n"
+            "<b>2. Источники.</b> /sources → «➕ Добавить источник» (или "
+            "/add_source): RSS-ссылка, <code>t.me/канал</code> или "
+            "<code>@username</code> публичного канала. Массово: /import_sources → "
+            "YAML-текст или файл .yaml.\n\n"
+            "<b>3. Проверка.</b> /test <i>текст</i> — сработают ли слова; "
+            "/status — что настроено и когда шёл опрос; /digest — упоминания "
+            "за сутки; /search — поиск по сохранённым постам.\n\n"
+            "<i>Настройки у каждого свои и сохраняются в базе. Файлы "
+            "config/config.yaml и config/keywords.txt — только стартовые значения "
+            "для новых пользователей; ваши правки в них не подхватываются.</i>"
         )
 
     async def add_keyword_reply(message: Message, user_id: int, phrase: str) -> None:
@@ -382,7 +427,7 @@ def build_router(ctx: BotContext) -> Router:
         await state.clear()
         await add_keyword_reply(message, user_id, text)
 
-    # --- импорт файлов (FSM) -------------------------------------------
+    # --- импорт файлов и текста (FSM) ---------------------------------
 
     async def _download_text(message: Message) -> str | None:
         document = message.document
@@ -400,6 +445,79 @@ def build_router(ctx: BotContext) -> Router:
             return None
         return decode_text(buffer.read())
 
+    def import_keywords_prompt(replace: bool) -> str:
+        return (
+            "📥 <b>Импорт ключевых слов</b>\n\n"
+            "Пришлите слова следующим сообщением:\n"
+            "• <b>текстом</b> — по одной фразе на строку, или\n"
+            "• <b>файлом</b> .txt (скрепка → файл).\n\n"
+            "Формат: <code>#</code> — комментарий, <code>!</code> — исключение, "
+            "<code>re:</code> — регулярка.\n"
+            + (
+                "Режим: <b>заменить</b> мои слова.\n"
+                if replace
+                else "Режим: <b>добавить</b> к моим словам.\n"
+            )
+            + "Отмена — /cancel."
+        )
+
+    def import_sources_prompt(replace: bool) -> str:
+        return (
+            "📥 <b>Импорт источников</b>\n\n"
+            "Пришлите следующим сообщением:\n"
+            "• <b>YAML-текстом</b> или\n"
+            "• <b>файлом</b> .yaml/.txt (скрепка → файл).\n\n"
+            "Начало: <code>sources:</code>, дальше список с полями "
+            "<code>id</code>, <code>type</code>, <code>title</code>, "
+            "<code>url</code> (или <code>query</code>/<code>username</code>).\n"
+            "Пример — <code>config/sources.example.yaml</code>.\n"
+            + (
+                "Режим: <b>заменить</b> мои источники.\n"
+                if replace
+                else "Режим: <b>добавить/обновить</b> мои источники.\n"
+            )
+            + "Отмена — /cancel."
+        )
+
+    async def _apply_keywords_import(
+        message: Message, user_id: int, text: str, replace: bool
+    ) -> bool:
+        try:
+            result = await import_keywords(
+                ctx.storage, user_id, text, replace=replace
+            )
+        except Exception as exc:  # pragma: no cover
+            logger.exception("Ошибка импорта ключевых слов")
+            await message.answer(f"Не удалось импортировать: {html.escape(str(exc)[:200])}")
+            return False
+        await ctx.monitor.reload_keywords(user_id)
+        matcher = await ctx.monitor.matcher_for(user_id)
+        total = len(matcher.labels()) + len(matcher.exclusion_labels())
+        await message.answer(
+            f"✅ Ключевые слова импортированы: {result.keywords_summary()}.\n"
+            f"Всего активно: {total}.\nСписок: /keywords"
+        )
+        return True
+
+    async def _apply_sources_import(
+        message: Message, user_id: int, text: str, replace: bool
+    ) -> bool:
+        try:
+            result = await import_sources(ctx.storage, user_id, text, replace=replace)
+        except ConfigError as exc:
+            await message.answer(f"❌ Ошибка в описании источников: {html.escape(str(exc)[:500])}")
+            return False
+        except Exception as exc:  # pragma: no cover
+            logger.exception("Ошибка импорта источников")
+            await message.answer(f"Не удалось импортировать: {html.escape(str(exc)[:500])}")
+            return False
+        await ctx.monitor.reload_user_sources(user_id)
+        await message.answer(
+            f"✅ Источники импортированы: {result.sources_summary()}.\n"
+            "Изменения уже применены. Список: /sources"
+        )
+        return True
+
     @router.message(ImportStates.keywords, F.document)
     async def process_import_keywords_document(
         message: Message, state: FSMContext
@@ -412,34 +530,35 @@ def build_router(ctx: BotContext) -> Router:
         text = await _download_text(message)
         if text is None:
             return
-        try:
-            result = await import_keywords(
-                ctx.storage, user_id, text, replace=bool(state_data.get("replace"))
-            )
-        except Exception as exc:  # pragma: no cover
-            logger.exception("Ошибка импорта ключевых слов")
+        if await _apply_keywords_import(
+            message, user_id, text, bool(state_data.get("replace"))
+        ):
             await state.clear()
-            await message.answer(f"Не удалось импортировать: {html.escape(str(exc)[:200])}")
+
+    @router.message(ImportStates.keywords, F.text)
+    async def process_import_keywords_text(message: Message, state: FSMContext) -> None:
+        text = (message.text or "").strip()
+        if text.startswith("/"):
+            await state.clear()
+            await message.answer("Импорт отменён.")
             return
-        await state.clear()
-        await ctx.monitor.reload_keywords(user_id)
-        matcher = await ctx.monitor.matcher_for(user_id)
-        total = len(matcher.labels()) + len(matcher.exclusion_labels())
-        await message.answer(
-            f"✅ Импорт ключевых слов: {result.keywords_summary()}.\n"
-            f"Всего активно: {total}.\nСписок: /keywords"
-        )
+        user_id = _uid(message)
+        if user_id is None:
+            await state.clear()
+            return
+        state_data = await state.get_data()
+        if await _apply_keywords_import(
+            message, user_id, text, bool(state_data.get("replace"))
+        ):
+            await state.clear()
 
     @router.message(ImportStates.keywords)
     async def process_import_keywords_other(message: Message, state: FSMContext) -> None:
         await state.clear()
-        if message.text and message.text.startswith("/"):
-            await message.answer("Импорт отменён.")
-        else:
-            await message.answer(
-                "Нужен файл .txt документом. Импорт отменён.\n"
-                "Начать заново: /import_keywords"
-            )
+        await message.answer(
+            "Пришлите текст или файл .txt. Импорт отменён.\n"
+            "Начать заново: /import_keywords"
+        )
 
     @router.message(ImportStates.sources, F.document)
     async def process_import_sources_document(message: Message, state: FSMContext) -> None:
@@ -451,36 +570,35 @@ def build_router(ctx: BotContext) -> Router:
         text = await _download_text(message)
         if text is None:
             return
-        try:
-            result = await import_sources(
-                ctx.storage, user_id, text, replace=bool(state_data.get("replace"))
-            )
-        except ConfigError as exc:
+        if await _apply_sources_import(
+            message, user_id, text, bool(state_data.get("replace"))
+        ):
             await state.clear()
-            await message.answer(f"❌ Ошибка в файле: {html.escape(str(exc)[:500])}")
-            return
-        except Exception as exc:  # pragma: no cover
-            logger.exception("Ошибка импорта источников")
+
+    @router.message(ImportStates.sources, F.text)
+    async def process_import_sources_text(message: Message, state: FSMContext) -> None:
+        text = (message.text or "").strip()
+        if text.startswith("/"):
             await state.clear()
-            await message.answer(f"Не удалось импортировать: {html.escape(str(exc)[:500])}")
+            await message.answer("Импорт отменён.")
             return
-        await state.clear()
-        await ctx.monitor.reload_user_sources(user_id)
-        await message.answer(
-            f"✅ Источники: {result.sources_summary()}.\n"
-            "Изменения уже применены. Список: /sources"
-        )
+        user_id = _uid(message)
+        if user_id is None:
+            await state.clear()
+            return
+        state_data = await state.get_data()
+        if await _apply_sources_import(
+            message, user_id, text, bool(state_data.get("replace"))
+        ):
+            await state.clear()
 
     @router.message(ImportStates.sources)
     async def process_import_sources_other(message: Message, state: FSMContext) -> None:
         await state.clear()
-        if message.text and message.text.startswith("/"):
-            await message.answer("Импорт отменён.")
-        else:
-            await message.answer(
-                "Нужен YAML-файл документом. Импорт отменён.\n"
-                "Начать заново: /import_sources"
-            )
+        await message.answer(
+            "Пришлите YAML-текст или файл. Импорт отменён.\n"
+            "Начать заново: /import_sources"
+        )
 
     # --- добавление источника текстом (FSM) --------------------------
 
@@ -517,35 +635,52 @@ def build_router(ctx: BotContext) -> Router:
                 "Уведомления приходят в личные сообщения с ботом. "
                 "Откройте бота и отправьте /start в личном чате.\n\n"
             )
-        text += "Настроить: /keywords — слова, /sources — источники.\nКоманды: /help"
-        await message.answer(text)
+        text += (
+            "Настроить: /settings — меню с кнопками.\n"
+            "Слова: /add_keyword, /import_keywords.\n"
+            "Источники: /add_source, /import_sources.\n"
+            "Команды: /help"
+        )
+        await message.answer(text, reply_markup=settings_keyboard())
+
+    @router.message(Command("settings", "menu"))
+    async def cmd_settings(message: Message) -> None:
+        user_id = _uid(message)
+        if user_id is None:
+            return
+        stats = await ctx.storage.stats(user_id)
+        await message.answer(
+            f"<b>⚙️ Мои настройки</b>\n"
+            f"Слов: {stats['keywords']} · Источников: {stats['sources']}\n\n"
+            "Что изменить?",
+            reply_markup=settings_keyboard(),
+        )
 
     @router.message(Command("help"))
     async def cmd_help(message: Message) -> None:
         await message.answer(
-            "<b>Команды (всё настраивается лично)</b>\n"
-            "/start — начать и получить настройки по умолчанию\n"
-            "/help — этот список\n"
-            "/status — состояние мониторинга и базы\n"
+            "<b>Как настроить</b>\n"
+            "/settings — меню настроек с кнопками\n"
+            "/keywords — мои слова, /sources — мои источники\n"
+            "/add_keyword [фраза] — добавить слово\n"
+            "/add_source [URL|@канал] — добавить источник\n"
+            "/import_keywords [replace] — слова списком: текстом или .txt-файлом\n"
+            "/import_sources [replace] — источники: YAML-текстом или файлом\n\n"
+            "<b>Уведомления и поиск</b>\n"
+            "/start — приветствие и дефолтные настройки\n"
+            "/status — моё состояние и последние опросы\n"
             "/digest [часы] — упоминания за сутки (можно /digest 12)\n"
-            "/search &lt;текст&gt; — поиск по сохранённым постам\n"
+            "/search &lt;текст&gt; — поиск по моим постам\n"
             "/mentions [текст] — последние упоминания\n"
-            "/keywords — мои слова и кнопки удаления\n"
-            "/add_keyword — добавить слово (спросит фразу)\n"
-            "/del_keyword — удалить слово кнопкой или номером\n"
-            "/import_keywords [replace] — импорт слов из .txt\n"
-            "/sources — мои источники и кнопки удаления\n"
-            "/add_source — добавить RSS или Telegram-канал\n"
-            "/import_sources [replace] — импорт источников из .yaml\n"
-            "/check — проверить мои источники сейчас\n"
             "/test &lt;текст&gt; — проверить текст на совпадения\n"
             "/demo — пример уведомления\n"
-            "/pause — пауза уведомлений\n"
-            "/resume — возобновить\n"
-            "/stop — остановить уведомления (то же, что /pause)\n"
+            "/check — проверить мои источники сейчас\n"
+            "/pause, /resume, /stop — пауза и возобновление\n\n"
+            "<b>Прочее</b>\n"
             "/reload — перечитать мои слова и источники из базы\n"
             "/id — мои идентификаторы\n"
-            "/cancel — отменить ввод"
+            "/cancel — отменить ввод\n"
+            "/help — эта справка"
         )
 
     @router.message(Command("stop"))
@@ -862,17 +997,7 @@ def build_router(ctx: BotContext) -> Router:
         replace = (command.args or "").strip().lower() in {"replace", "заменить"}
         await state.set_state(ImportStates.keywords)
         await state.update_data(replace=replace)
-        await message.answer(
-            "📥 Пришлите <b>.txt</b>-файл с ключевыми словами документом.\n\n"
-            "Формат: одна фраза на строку, <code>#</code> — комментарий, "
-            "<code>!</code> — исключение, <code>re:</code> — регулярка.\n"
-            + (
-                "Режим: <b>заменить</b> мои слова.\n"
-                if replace
-                else "Режим: <b>добавить</b> новые слова (существующие останутся).\n"
-            )
-            + "Отмена — /cancel."
-        )
+        await message.answer(import_keywords_prompt(replace))
 
     @router.message(Command("import_sources"))
     async def cmd_import_sources(
@@ -881,18 +1006,7 @@ def build_router(ctx: BotContext) -> Router:
         replace = (command.args or "").strip().lower() in {"replace", "заменить"}
         await state.set_state(ImportStates.sources)
         await state.update_data(replace=replace)
-        await message.answer(
-            "📥 Пришлите <b>YAML</b>-файл с источниками документом.\n\n"
-            "Формат: список <code>sources:</code>, поля как в config/config.yaml "
-            "(id, type, title, url / query / username / chat_id, interval_sec).\n"
-            "Пример — <code>config/sources.example.yaml</code>.\n"
-            + (
-                "Режим: <b>заменить</b> мои источники.\n"
-                if replace
-                else "Режим: <b>добавить/обновить</b> мои источники по id.\n"
-            )
-            + "Отмена — /cancel."
-        )
+        await message.answer(import_sources_prompt(replace))
 
     @router.message(Command("add_source"))
     async def cmd_add_source(
@@ -929,6 +1043,53 @@ def build_router(ctx: BotContext) -> Router:
             return
         await ctx.monitor.set_paused(user_id, False)
         await message.answer("▶️ Уведомления возобновлены.")
+
+    # --- меню настроек ------------------------------------------------
+
+    @router.callback_query(F.data == "kw:list")
+    async def cb_keywords_list(callback: CallbackQuery) -> None:
+        user_id = _uid(callback)
+        if user_id is None:
+            await callback.answer()
+            return
+        matcher = await ctx.monitor.matcher_for(user_id)
+        text, keyboard = await keyword_view(matcher, 0)
+        if callback.message is not None:
+            await callback.message.edit_text(text, reply_markup=keyboard)
+        await callback.answer()
+
+    @router.callback_query(F.data == "src:list")
+    async def cb_sources_list(callback: CallbackQuery) -> None:
+        user_id = _uid(callback)
+        if user_id is None:
+            await callback.answer()
+            return
+        text, keyboard = await source_view(user_id, 0)
+        if callback.message is not None:
+            await callback.message.edit_text(text, reply_markup=keyboard)
+        await callback.answer()
+
+    @router.callback_query(F.data == "kw:import")
+    async def cb_keywords_import(callback: CallbackQuery, state: FSMContext) -> None:
+        await state.set_state(ImportStates.keywords)
+        await state.update_data(replace=False)
+        await callback.answer()
+        if callback.message is not None:
+            await callback.message.answer(import_keywords_prompt(False))
+
+    @router.callback_query(F.data == "src:import")
+    async def cb_sources_import(callback: CallbackQuery, state: FSMContext) -> None:
+        await state.set_state(ImportStates.sources)
+        await state.update_data(replace=False)
+        await callback.answer()
+        if callback.message is not None:
+            await callback.message.answer(import_sources_prompt(False))
+
+    @router.callback_query(F.data == "setup:help")
+    async def cb_setup_help(callback: CallbackQuery) -> None:
+        if callback.message is not None:
+            await callback.message.edit_text(setup_help_text())
+        await callback.answer()
 
     # --- кнопки под списком ключевых слов ----------------------------
 

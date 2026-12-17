@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 
 BOT_COMMANDS = [
     BotCommand(command="start", description="Начать и получить настройки по умолчанию"),
+    BotCommand(command="settings", description="Мои настройки: слова и источники"),
     BotCommand(command="digest", description="Упоминания за сутки"),
     BotCommand(command="search", description="Поиск по моим постам"),
     BotCommand(command="mentions", description="Последние упоминания"),
