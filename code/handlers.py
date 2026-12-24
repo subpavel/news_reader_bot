@@ -31,7 +31,7 @@ from .keywords import KeywordMatcher
 from .models import NewsItem
 from .monitor import Monitor
 from .notifier import Notifier
-from .report import detail_rows_csv
+from .report import detail_rows_csv, detail_rows_xlsx
 from .sources import message_text
 from .storage import Storage, utcnow
 
@@ -44,6 +44,42 @@ DIGEST_COOLDOWN_SEC = 30
 MAX_KEYWORD_LEN = 200
 SEARCH_LIMIT = 10
 MAX_IMPORT_FILE_BYTES = 512 * 1024
+MAX_EXPORT_ROWS = 5000
+MAX_EXPORT_BYTES = 20 * 1024 * 1024
+EXPORT_FORMATS = {"csv", "xlsx"}
+
+
+def parse_export_command(raw: str) -> tuple[int, str] | None:
+    """'/export [дней] [csv|xlsx]' → (дни, формат) или None."""
+    days = 30
+    fmt = "csv"
+    for token in (raw or "").strip().lower().split():
+        if token in EXPORT_FORMATS:
+            fmt = token
+            continue
+        value = token.rstrip("dд")
+        if not value.isdigit():
+            return None
+        days = int(value)
+    return max(1, min(days, 365)), fmt
+
+
+def build_export_document(
+    rows: list[dict[str, Any]],
+    fmt: str,
+    tz_name: str,
+    *,
+    include_sentiment: bool,
+) -> tuple[bytes, str]:
+    if fmt == "xlsx":
+        return (
+            detail_rows_xlsx(rows, tz_name, include_sentiment=include_sentiment),
+            "xlsx",
+        )
+    return (
+        detail_rows_csv(rows, tz_name, include_sentiment=include_sentiment),
+        "csv",
+    )
 
 
 @dataclass
@@ -851,36 +887,48 @@ def build_router(ctx: BotContext) -> Router:
         user_id = _uid(message)
         if user_id is None:
             return
-        argument = (command.args or "").strip().lower()
-        days = 30
-        if argument:
-            raw = argument.rstrip("dд")
-            if raw.isdigit():
-                days = int(raw)
-            else:
-                await message.answer("Использование: /export [дней]. Например: /export 7")
-                return
-        days = max(1, min(days, 365))
+        parsed = parse_export_command(command.args or "")
+        if parsed is None:
+            await message.answer(
+                "Использование: /export [дней] [csv|xlsx]. "
+                "Например: /export 7 xlsx"
+            )
+            return
+        days, fmt = parsed
         since = utcnow() - timedelta(days=days)
         rows = await ctx.storage.matches_for_report(since, user_id=user_id)
         if not rows:
             await message.answer(f"За {days} дн. упоминаний нет — экспортировать нечего.")
             return
         total = len(rows)
-        limit = 5000
-        rows = rows[:limit]
-        content = detail_rows_csv(
-            rows,
-            ctx.settings.timezone,
-            include_sentiment=(
-                ctx.settings.sentiment_enabled and ctx.settings.sentiment_mode == "active"
-            ),
+        export_rows = rows[:MAX_EXPORT_ROWS]
+        include_sentiment = (
+            ctx.settings.sentiment_enabled and ctx.settings.sentiment_mode == "active"
         )
+        content, extension = build_export_document(
+            export_rows,
+            fmt,
+            ctx.settings.timezone,
+            include_sentiment=include_sentiment,
+        )
+        while len(content) > MAX_EXPORT_BYTES and len(export_rows) > 1:
+            export_rows = export_rows[: max(1, len(export_rows) // 2)]
+            content, extension = build_export_document(
+                export_rows,
+                fmt,
+                ctx.settings.timezone,
+                include_sentiment=include_sentiment,
+            )
+        if len(content) > MAX_EXPORT_BYTES:
+            await message.answer(
+                "Файл экспорта больше 20 МБ. Уменьшите период или число строк."
+            )
+            return
         caption = f"Упоминания за {days} дн.: {total}"
-        if total > limit:
-            caption += f" (в файл попали первые {limit})"
+        if len(export_rows) < total:
+            caption += f" (в файл попали первые {len(export_rows)})"
         await message.answer_document(
-            BufferedInputFile(content, filename=f"mentions_{user_id}_{days}d.csv"),
+            BufferedInputFile(content, filename=f"mentions_{user_id}_{days}d.{extension}"),
             caption=caption,
         )
 

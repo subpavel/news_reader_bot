@@ -489,7 +489,7 @@ class FinRuBertProvider(BaseProvider):
             except Exception as exc:  # pragma: no cover - зависит от окружения
                 raise SentimentProviderError(
                     "FinRuBERT недоступна: установите torch и transformers "
-                    "(pip install -r requirements-ml.txt)"
+                    "(pip install -r materials/requirements-ml.txt)"
                 ) from exc
             kwargs: dict[str, Any] = {"local_files_only": True}
             try:
@@ -738,7 +738,7 @@ def provider_availability(settings: AppSettings) -> dict[str, dict[str, Any]]:
     if not hf_reference:
         hf_reason = "HF_MODEL не задан"
     elif not ml_installed:
-        hf_reason = "нужны torch/transformers (requirements-ml.txt)"
+        hf_reason = "нужны torch/transformers (materials/requirements-ml.txt)"
     elif not hf_local:
         hf_reason = (
             "локальная модель не найдена: "

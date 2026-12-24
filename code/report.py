@@ -143,7 +143,7 @@ def build_summary(
     return {
         "columns": list(group_by),
         "rows": groups,
-        "total": describe(("Итого",) * len(group_by), rows),
+        "total": describe(("Всего",) * len(group_by), rows),
         "has_sentiment": has_sentiment,
         "total_count": total,
     }
@@ -218,7 +218,7 @@ def summary_to_xlsx(summary: dict[str, Any], *, title: str = "Отчёт") -> by
         from openpyxl import Workbook
         from openpyxl.styles import Font
     except ImportError as exc:  # pragma: no cover - опциональная зависимость
-        raise RuntimeError("для XLSX установите openpyxl (requirements.txt)") from exc
+        raise RuntimeError("для XLSX установите openpyxl (materials/requirements.txt)") from exc
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = title[:31]
@@ -276,6 +276,29 @@ async def build_report(
     return build_summary(rows, group_by, tz_name, include_sentiment=include_sentiment)
 
 
+def detail_headers(include_sentiment: bool = True) -> list[str]:
+    headers = ["Дата", "Источник", "Автор", "Заголовок", "Ссылка", "Совпадения"]
+    if include_sentiment:
+        headers += ["Тональность", "Источник метки"]
+    return headers
+
+
+def detail_cells(
+    row: dict[str, Any], tz: Any, *, include_sentiment: bool = True
+) -> list[str]:
+    cells = [
+        _row_time(row).astimezone(tz).strftime("%d.%m.%Y %H:%M"),
+        row.get("source_title") or row.get("source_id") or "",
+        row.get("author") or "",
+        row.get("title") or "",
+        row.get("url") or "",
+        "; ".join(row.get("matched") or []),
+    ]
+    if include_sentiment:
+        cells += [row.get("sentiment") or "", row.get("sentiment_source") or ""]
+    return cells
+
+
 def detail_rows_csv(
     rows: list[dict[str, Any]],
     tz_name: str = "Europe/Moscow",
@@ -286,23 +309,41 @@ def detail_rows_csv(
     tz = get_timezone(tz_name)
     buffer = io.StringIO()
     writer = csv.writer(buffer, delimiter=";")
-    headers = ["Дата", "Источник", "Автор", "Заголовок", "Ссылка", "Совпадения"]
-    if include_sentiment:
-        headers += ["Тональность", "Источник метки"]
-    writer.writerow(headers)
+    writer.writerow(detail_headers(include_sentiment))
     for row in rows:
-        cells = [
-            _row_time(row).astimezone(tz).strftime("%d.%m.%Y %H:%M"),
-            row.get("source_title") or row.get("source_id") or "",
-            row.get("author") or "",
-            row.get("title") or "",
-            row.get("url") or "",
-            "; ".join(row.get("matched") or []),
-        ]
-        if include_sentiment:
-            cells += [row.get("sentiment") or "", row.get("sentiment_source") or ""]
-        writer.writerow(cells)
+        writer.writerow(detail_cells(row, tz, include_sentiment=include_sentiment))
     return ("\ufeff" + buffer.getvalue()).encode("utf-8")
+
+
+def detail_rows_xlsx(
+    rows: list[dict[str, Any]],
+    tz_name: str = "Europe/Moscow",
+    *,
+    include_sentiment: bool = True,
+) -> bytes:
+    """XLSX с построчным журналом (для /export)."""
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Font
+    except ImportError as exc:  # pragma: no cover - опциональная зависимость
+        raise RuntimeError("для XLSX установите openpyxl (materials/requirements.txt)") from exc
+    tz = get_timezone(tz_name)
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Упоминания"
+    sheet.append(detail_headers(include_sentiment))
+    for cell in sheet[1]:
+        cell.font = Font(bold=True)
+    for row in rows:
+        sheet.append(detail_cells(row, tz, include_sentiment=include_sentiment))
+    for column_cells in sheet.columns:
+        width = max(len(str(cell.value or "")) for cell in column_cells)
+        sheet.column_dimensions[column_cells[0].column_letter].width = min(
+            max(width + 2, 12), 60
+        )
+    output = io.BytesIO()
+    workbook.save(output)
+    return output.getvalue()
 
 
 async def _run_cli(argv: list[str] | None = None) -> int:

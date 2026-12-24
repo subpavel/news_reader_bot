@@ -11,6 +11,7 @@ from code.report import (
     build_report,
     build_summary,
     detail_rows_csv,
+    detail_rows_xlsx,
     normalize_group_by,
     parse_since,
     summary_to_csv,
@@ -99,7 +100,7 @@ def test_summary_without_sentiment_has_no_sentiment_columns() -> None:
 def test_table_csv_xlsx_and_detail_csv() -> None:
     summary = build_summary(rows_for_summary(), ["source", "author"])
     table = summary_to_table(summary)
-    assert "Итого" in table
+    assert "Всего" in table
     assert "Доля от общего" in table
     assert "Выборка: 5 упоминаний" in table
 
@@ -120,6 +121,16 @@ def test_table_csv_xlsx_and_detail_csv() -> None:
     assert detail_rows[0][0] == "Дата"
     assert "Кямран Кичемайкин" in detail
     assert len(detail_rows) == 6
+
+    from openpyxl import load_workbook
+
+    detail_workbook = load_workbook(
+        io.BytesIO(detail_rows_xlsx(rows_for_summary()))
+    )
+    detail_sheet = detail_workbook.active
+    assert detail_sheet.cell(row=1, column=1).value == "Дата"
+    assert detail_sheet.cell(row=1, column=8).value == "Источник метки"
+    assert detail_sheet.max_row == 6
 
 
 @pytest.mark.asyncio

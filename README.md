@@ -50,7 +50,7 @@
 - **Журнал упоминаний:** SQLite + файл-лог `data/mentions.jsonl` и
   `data/mentions.csv` (одна запись на совпадение, без дублей по uid).
 - **Отчёты:** CLI `python -m code.report` (группировки по источнику, автору,
-  паре и дням; table/CSV/XLSX) и команда `/export` в боте.
+  паре и дням; table/CSV/XLSX) и команда `/export` в боте (CSV/XLSX).
 - **Веб-кабинет:** журнал с фильтрами и поиском, карточка упоминания, сводка с
   агрегатами и топами, экспорт CSV/XLSX, ручные отметки и ручная тональность.
   **Настройки слов и источников** (как в Telegram) и **регистрация**
@@ -262,7 +262,7 @@ docker compose --profile telegram up -d --build
 python -m venv .venv
 .venv\Scripts\activate           # Windows
 # source .venv/bin/activate      # Linux/macOS
-pip install -r requirements.txt
+pip install -r materials/requirements.txt
 cp .env.example .env
 # WEB_USERS можно не задавать: при первом запуске будет администратор admin/admin.
 # При желании свой хеш: python -m code.web --hash-password --login admin
@@ -325,7 +325,7 @@ python -m code.web          # веб-кабинет
 - **Журнал** (`/`) — упоминания с фильтрами:
   период с/по, источник, автор, тип источника (`rss`, `google_news`, `dzen`,
   `telegram_web`, `telegram`, `forum`, `pulse`), слово из сработавших,
-  полнотекстовый поиск по тексту, тональность (в active-режиме),
+  полнотекстовый поиск по тексту, тональность и источник метки (в active-режиме),
   «обработано», «важно». Сортировка, пагинация; все фильтры сохраняются в URL.
 - **Сводка** (`/summary`) — группировка: по источнику, по автору, по паре
   «источник + автор», по дням; колонки «Количество», «Доля от общего, %» и
@@ -395,7 +395,7 @@ python -m code.web          # веб-кабинет
 | `/add_source [URL\|@канал]` | быстро добавить RSS-ленту или публичный Telegram-канал |
 | `/import_sources [replace]` | импорт моих источников: YAML-текстом или файлом |
 | `/digest [часы]` | мои упоминания за период (по умолчанию 24 ч, до 168 ч); источники опрашиваются параллельно |
-| `/export [дней]` | CSV моих упоминаний за период (до 5000 строк) |
+| `/export [дней] [csv\|xlsx]` | выгрузка моих упоминаний за период: CSV или XLSX (до 5000 строк и 20 МБ) |
 | `/search <текст>` | поиск по моим сохранённым постам |
 | `/mentions [текст]` | последние мои упоминания (или по запросу) |
 | `/test <текст>` | проверить текст на совпадения моими словами |
@@ -562,7 +562,8 @@ python -m code.report --since 7d --group-by day --format xlsx --output report.xl
   (в режиме `active`) — «Позитив», «Нейтрально», «Негативно»,
   «Без оценки», итоговая строка «Всего». Доля — от всех упоминаний выборки;
   проценты в тональных колонках — от классифицированных в группе.
-- В боте `/export [дней]` отправляет CSV моих упоминаний (до 5000 строк).
+- В боте `/export [дней] [csv|xlsx]` отправляет CSV или XLSX моих упоминаний
+  (до 5000 строк и 20 МБ; при превышении лимита файл укорачивается).
 
 ## Тональность
 
@@ -633,7 +634,7 @@ SENTIMENT_PROMPT_VERSION=v1
   `HF_CACHE_DIR`, `HF_TOKEN`, `HF_LOCAL_FILES_ONLY` не используются. Если файлов модели
   нет, FinRuBERT завершится ошибкой «локальная модель не найдена», без сетевого
   fallback. Для неё ставятся отдельные зависимости:
-  `pip install -r requirements-ml.txt` (torch + transformers; в Docker
+  `pip install -r materials/requirements-ml.txt` (torch + transformers; в Docker
   `INSTALL_ML=true` по умолчанию). Модель не оценивает релевантность АВО (relevance = 1.0):
   она смотрит на тональность переданного фрагмента, поэтому предсказания
   остаются тональностью финансового текста, а не специально «тональностью
@@ -714,7 +715,7 @@ Jev/LLM сохраняются в `user_settings` в открытом виде, 
 ### Быстрый запуск локальной FinRuBERT
 
 ```bash
-pip install -r requirements-ml.txt
+pip install -r materials/requirements-ml.txt
 ```
 
 ```env
@@ -886,8 +887,8 @@ TELEGRAM_PROXY=socks5://127.0.0.1:1080
 ## Разработка
 
 ```bash
-pip install -r requirements-dev.txt
-pytest -q                       # 111 тестов
+pip install -r materials/requirements-dev.txt
+pytest -q                       # 112 тестов
 python -m code.check             # источники по умолчанию и слова из файла
 python -m code.check --user-id 123456789
 python -m code.check --source dzen --full
@@ -919,7 +920,7 @@ code/
 ├── timeutil.py        часовые пояса с fallback
 ├── web/               FastAPI-приложение, шаблоны, статика, фильтры/запросы
 └── sources/           rss, telegram_web, telegram_bot, forum, pulse
-tests/                 pytest (111)
+tests/                 pytest (112)
 config/                config.yaml, keywords.txt, sources.example.yaml
 models/                FinRuBERT (Git LFS; копируется в Docker-образ)
 .github/workflows/     pytest + сборка Docker-образа
@@ -928,8 +929,8 @@ Dockerfile, docker-compose.yml
 ```
 
 Рабочие материалы (ТЗ, черновики, старые списки, `bot_credentials.txt`) лежат в
-`materials/` — папка исключена из git. Файлы зависимостей `requirements*.txt`
-остаются в корне и отслеживаются.
+`materials/` и не отслеживаются git. Исключение — `materials/requirements*.txt`:
+эти файлы нужны Docker/CI и явно разрешены в `.gitignore`.
 
 Пакет называется `code`; это имя совпадает со стандартным модулем Python
 `code`, который использует `pdb`/`pytest`. В `code/__init__.py` добавлен

@@ -11,7 +11,10 @@ logs/
 *.log
 
 # --- Рабочие материалы (не для публикации) ---
-materials/
+materials/*
+!materials/requirements.txt
+!materials/requirements-dev.txt
+!materials/requirements-ml.txt
 /*.txt
 ~$*
 torchinductor_*/

@@ -14,7 +14,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates tzdata \
     && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt requirements-ml.txt ./
+COPY materials/requirements.txt materials/requirements-ml.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Локальная FinRuBERT: по умолчанию образ собирается с torch/transformers.

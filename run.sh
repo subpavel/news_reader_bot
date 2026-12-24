@@ -19,7 +19,7 @@ fi
 if ! .venv/bin/python -c "import aiogram" >/dev/null 2>&1; then
     echo "Устанавливаю зависимости ..."
     .venv/bin/python -m pip install --upgrade pip
-    .venv/bin/python -m pip install -r requirements.txt
+    .venv/bin/python -m pip install -r materials/requirements.txt
 fi
 
 if [ ! -f ".env" ]; then

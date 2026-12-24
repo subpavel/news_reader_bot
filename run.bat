@@ -19,7 +19,7 @@ if not exist ".venv\Scripts\python.exe" (
 if errorlevel 1 (
     echo Installing dependencies ...
     ".venv\Scripts\python.exe" -m pip install --upgrade pip
-    ".venv\Scripts\python.exe" -m pip install -r requirements.txt
+    ".venv\Scripts\python.exe" -m pip install -r materials\requirements.txt
 )
 
 if not exist ".env" (

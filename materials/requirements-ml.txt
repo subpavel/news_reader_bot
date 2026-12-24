@@ -1,5 +1,5 @@
 # Опциональные зависимости локальной модели тональности FinRuBERT.
-# Устанавливаются отдельно: pip install -r requirements-ml.txt
+# Устанавливаются отдельно: pip install -r materials/requirements-ml.txt
 # (тяжёлые: ~150+ МБ; в базовый образ не входят без INSTALL_ML=true).
 # Сама модель не скачивается: файлы должны лежать в models/finrubert
 # (см. models/README.md); сетевые загрузки из Hugging Face отключены в коде.

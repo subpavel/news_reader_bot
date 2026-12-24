@@ -16,6 +16,9 @@ tests
 *.log
 README.md
 LICENSE
-materials
+materials/*
+!materials/requirements.txt
+!materials/requirements-dev.txt
+!materials/requirements-ml.txt
 torchinductor_*
 bot_credentials.txt
