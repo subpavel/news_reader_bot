@@ -49,6 +49,7 @@ class TelegramSource(BaseSource):
         date: datetime | None,
         username: str | None = None,
         author: str = "",
+        thread_label: str = "",
     ) -> NewsItem:
         link = None
         if username:
@@ -57,9 +58,15 @@ class TelegramSource(BaseSource):
             date = datetime.now(timezone.utc)
         if date.tzinfo is None:
             date = date.replace(tzinfo=timezone.utc)
+        base = self.title or chat_title
+        parts = [base]
+        if chat_title and chat_title != base:
+            parts.append(chat_title)
+        if thread_label:
+            parts.append(thread_label)
         return NewsItem(
             source_id=self.id,
-            source_title=self.title or chat_title,
+            source_title=" · ".join(parts)[:200],
             source_kind=self.kind,
             uid=f"{chat_id}:{message_id}",
             title="",

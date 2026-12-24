@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}Упоминание — {{ row.title or row.source_title }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <a href="{{ back }}">← назад к списку</a>
+    <h1 class="mention-title">{{ row.title or "Сообщение без заголовка" }}</h1>
+    <p class="muted">
+      {{ row.source_title or row.source_id }} · {{ row.author or "не указан" }} ·
+      {{ (row.published_at or row.found_at) | localtime }} · {{ row.source_kind or "—" }}
+    </p>
+  </div>
+</div>
+
+<div class="badges">
+  {% if row.sentiment %}
+  <span class="badge {{ row.sentiment }}">{{ sentiment_labels.get(row.sentiment, row.sentiment) }}</span>
+  {% endif %}
+  {% if row.sentiment_needs_review %}<span class="badge warn">на проверке</span>{% endif %}
+  {% if row.sentiment_source %}<span class="badge">метка: {{ row.sentiment_source }}</span>{% endif %}
+  {% if row.processed %}<span class="badge ok">обработано</span>{% endif %}
+  {% if row.important %}<span class="badge important-badge">важное</span>{% endif %}
+</div>
+
+<section class="card mention-body">
+  <div class="snippet words">Сработавшие слова: {{ row.matched | join("; ") or "—" }}</div>
+  {% if row.url %}
+  <p><a href="{{ row.url }}" target="_blank" rel="noopener noreferrer">Открыть публикацию ↗</a></p>
+  {% endif %}
+  {% if row.text %}
+  <div class="fulltext">{{ row.text }}</div>
+  {% else %}
+  <p class="muted">Текста нет.</p>
+  {% endif %}
+</section>
+
+{% if row.sentiment_p_positive is not none or row.sentiment_p_neutral is not none or row.sentiment_p_negative is not none %}
+<section class="card">
+  <h2>Вероятности модели</h2>
+  <table class="data compact">
+    <tbody>
+      {% if row.sentiment_p_positive is not none %}<tr><th>Позитив</th><td>{{ "%.3f" | format(row.sentiment_p_positive) }}</td></tr>{% endif %}
+      {% if row.sentiment_p_neutral is not none %}<tr><th>Нейтрально</th><td>{{ "%.3f" | format(row.sentiment_p_neutral) }}</td></tr>{% endif %}
+      {% if row.sentiment_p_negative is not none %}<tr><th>Негативно</th><td>{{ "%.3f" | format(row.sentiment_p_negative) }}</td></tr>{% endif %}
+      {% if row.sentiment_confidence is not none %}<tr><th>Уверенность</th><td>{{ "%.3f" | format(row.sentiment_confidence) }}</td></tr>{% endif %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{% if not sentiment_active and row.sentiment %}
+<p class="note">Тональность в теневом режиме (shadow): результат сохранён, но в таблицах и выводах пока не используется.</p>
+{% endif %}
+
+{% if not readonly %}
+<section class="card">
+  <h2>Ручные отметки</h2>
+  <form method="post" action="/mention/{{ row.id }}" class="mark-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="back" value="{{ back }}">
+    <label class="checkline"><input type="checkbox" name="processed" value="1" {% if row.processed %}checked{% endif %}> обработано</label>
+    <label class="checkline"><input type="checkbox" name="important" value="1" {% if row.important %}checked{% endif %}> важно</label>
+    <label>Тональность вручную
+      <select name="sentiment">
+        <option value="">не менять</option>
+        <option value="positive">позитив</option>
+        <option value="neutral">нейтрально</option>
+        <option value="negative">негативно</option>
+        <option value="unknown">без оценки</option>
+        {% if row.sentiment_source == 'manual' %}<option value="clear">сбросить ручную метку</option>{% endif %}
+      </select>
+    </label>
+    <button type="submit" class="primary">Сохранить</button>
+  </form>
+</section>
+{% else %}
+<p class="muted">Кабинет работает в режиме только чтения (WEB_READONLY=true).</p>
+{% endif %}
+{% endblock %}

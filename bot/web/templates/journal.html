@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}Журнал упоминаний{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Журнал упоминаний</h1>
+    <p class="muted">
+      Найдено: {{ total }}.
+      {% if total and pages > 1 %}Страница {{ filters.page }} из {{ pages }}.{% endif %}
+      Источник × автор и агрегаты — в разделе <a href="/summary?{{ summary_query }}">«Сводка»</a>.
+    </p>
+  </div>
+  <div class="head-actions">
+    <a class="button" href="/summary?{{ summary_query }}">Сводка и экспорт →</a>
+  </div>
+</div>
+
+{% set form_action = "/" %}
+{% set reset_url = "/" %}
+{% set show_group = false %}
+{% include "_filters.html" %}
+
+<div class="table-wrap">
+  <table class="data">
+    <thead>
+      <tr>
+        <th>Дата</th>
+        <th>Тип</th>
+        <th>Источник</th>
+        <th>Автор</th>
+        <th>Заголовок / фрагмент</th>
+        <th>Слова</th>
+        {% if sentiment_active %}<th>Тональность</th>{% else %}<th>Отметки</th>{% endif %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr class="{% if row.important %}important{% endif %}">
+        <td class="nowrap">{{ (row.published_at or row.found_at) | localtime }}</td>
+        <td><span class="badge">{{ row.source_kind or "—" }}</span></td>
+        <td>{{ row.source_title or row.source_id }}</td>
+        <td>{{ row.author or "не указан" }}</td>
+        <td class="main-cell">
+          {% set back = (request.url.path ~ ('?' ~ request.url.query if request.url.query else '')) %}
+          <a href="/mention/{{ row.id }}?back={{ back | urlencode }}">
+            {% if row.title %}<strong>{{ row.title }}</strong>{% endif %}
+          </a>
+          {% if row.text %}
+          <div class="snippet">{{ row.text[:220] }}{% if row.text | length > 220 %}…{% endif %}</div>
+          {% endif %}
+          {% if row.url %}<div class="snippet"><a href="{{ row.url }}" target="_blank" rel="noopener noreferrer">открыть публикацию</a></div>{% endif %}
+        </td>
+        <td class="words">{{ row.matched | join("; ") }}</td>
+        {% if sentiment_active %}
+        <td class="nowrap">
+          {{ sentiment_labels.get(row.sentiment or '', "—") }}
+          {% if row.sentiment_needs_review %}<br><span class="badge warn">на проверке</span>{% endif %}
+          {% if row.processed %}<br><span class="badge ok">обработано</span>{% endif %}
+          {% if row.important %}<br><span class="badge important-badge">важное</span>{% endif %}
+        </td>
+        {% else %}
+        <td class="nowrap">
+          {% if row.processed %}<span class="badge ok">обработано</span>{% endif %}
+          {% if row.important %}<br><span class="badge important-badge">важное</span>{% endif %}
+        </td>
+        {% endif %}
+      </tr>
+      {% else %}
+      <tr><td colspan="7" class="empty">Ничего не найдено. Измените фильтры или период.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% if pages > 1 %}
+<nav class="pagination">
+  <a href="?{{ query_base }}{% if query_base %}&{% endif %}page=1">« первая</a>
+  <a href="?{{ query_base }}{% if query_base %}&{% endif %}page={{ page_links.prev }}">← назад</a>
+  <span>стр. {{ filters.page }} / {{ pages }}</span>
+  <a href="?{{ query_base }}{% if query_base %}&{% endif %}page={{ page_links.next }}">вперёд →</a>
+  <a href="?{{ query_base }}{% if query_base %}&{% endif %}page={{ page_links.last }}">последняя »</a>
+</nav>
+{% endif %}
+{% endblock %}

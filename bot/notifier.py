@@ -30,6 +30,13 @@ def _safe_url(url: str | None) -> str | None:
     return None
 
 
+class NullNotifier:
+    """Заглушка для сборщика без Telegram: совпадения остаются в очереди."""
+
+    async def notify(self, item: NewsItem, user_id: int) -> int:
+        return 0
+
+
 class Notifier:
     def __init__(self, bot: Bot, storage: Storage, settings: AppSettings) -> None:
         self.bot = bot

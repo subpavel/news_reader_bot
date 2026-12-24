@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block title %}Сводка по упоминаниям{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Сводка по упоминаниям</h1>
+    <p class="muted">
+      Источник × автор × количество. «Доля» — от всех упоминаний выборки;
+      проценты в тональных колонках — от классифицированных в группе.
+      Выборка: {{ summary.total_count }} упоминаний.
+    </p>
+  </div>
+  <div class="head-actions">
+    <a class="button" href="/export?{{ export_csv }}">Скачать CSV</a>
+    <a class="button" href="/export?{{ export_xlsx }}">Скачать XLSX</a>
+    <a class="button" href="/?{{ journal_query }}">← Журнал</a>
+  </div>
+</div>
+
+{% set form_action = "/summary" %}
+{% set reset_url = "/summary" %}
+{% set show_group = true %}
+{% include "_filters.html" %}
+
+{% if shadow_counts %}
+<div class="note">
+  Тональность в теневом режиме (shadow): {% for key, value in shadow_counts.items() %}{{ sentiment_labels.get(key, key) }} — {{ value }}{% if not loop.last %}, {% endif %}{% endfor %}{% if shadow_review %}, на проверке — {{ shadow_review }}{% endif %}.
+  Результаты сохранены, но в таблицах и экспорте не используются.
+</div>
+{% endif %}
+
+{% if summary.has_sentiment %}
+<div class="note">
+  Тональность: классифицировано {{ summary.total_count - summary.total.unknown - summary.total.review }},
+  на проверке {{ summary.total.review }}, без оценки {{ summary.total.unknown }}.
+</div>
+{% endif %}
+
+<div class="grid-two">
+  <section class="card">
+    <h2>Топ источников</h2>
+    {% if top_sources %}
+    <table class="data compact">
+      <thead><tr><th>Источник</th><th class="num">Упоминаний</th></tr></thead>
+      <tbody>
+        {% for name, count in top_sources %}
+        <tr><td>{{ name }}</td><td class="num">{{ count }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}<p class="muted">Нет данных.</p>{% endif %}
+  </section>
+  <section class="card">
+    <h2>Топ авторов</h2>
+    {% if top_authors %}
+    <table class="data compact">
+      <thead><tr><th>Автор</th><th class="num">Упоминаний</th></tr></thead>
+      <tbody>
+        {% for name, count in top_authors %}
+        <tr><td>{{ name }}</td><td class="num">{{ count }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}<p class="muted">Нет данных.</p>{% endif %}
+  </section>
+</div>
+
+<div class="table-wrap">
+  <table class="data">
+    <thead>
+      <tr>{% for header in headers %}<th>{{ header }}</th>{% endfor %}</tr>
+    </thead>
+    <tbody>
+      {% for cells in body %}
+      <tr>{% for cell in cells %}<td>{{ cell }}</td>{% endfor %}</tr>
+      {% else %}
+      <tr><td colspan="{{ headers | length }}" class="empty">Ничего не найдено.</td></tr>
+      {% endfor %}
+    </tbody>
+    <tfoot>
+      <tr>{% for cell in total_cells %}<td><strong>{{ cell }}</strong></td>{% endfor %}</tr>
+    </tfoot>
+  </table>
+</div>
+{% endblock %}

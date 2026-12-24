@@ -276,11 +276,13 @@ async def test_telegram_chat_per_user(workdir: Path, keywords_file: Path) -> Non
             date=datetime.now(timezone.utc),
             username="GoodBonds",
             author="Иван Петров",
+            thread_label="ветка #77",
         )
         assert delivered == 1
         assert len(notifier.sent) == 1
         rows = await storage.recent_posts(1, limit=1)
         assert rows[0]["author"] == "Иван Петров"
+        assert "ветка #77" in rows[0]["source_title"]
 
         again = await monitor.handle_chat_message(
             chat_id=-100123,
@@ -468,5 +470,37 @@ async def test_mentions_log_receives_matches_once(workdir: Path, keywords_file: 
         assert "дефолт" in lines[0]
         rows = await storage.recent_posts(1, limit=1)
         assert rows[0]["author"] == "Иван Петров"
+    finally:
+        await storage.close()
+
+@pytest.mark.asyncio
+async def test_bot_only_does_not_start_source_pollers(
+    workdir: Path, keywords_file: Path
+) -> None:
+    storage = await setup_storage(workdir)
+    try:
+        default_source = SourceConfig(
+            id="rss-1", type="rss", title="Лента", url="https://example.com/rss"
+        )
+        settings = make_settings(keywords_file)
+        await storage.touch_user(1)
+        await storage.set_bot_started(1)
+        await storage.add_keyword(1, "дефолт")
+        await storage.add_user_source(1, default_source)
+
+        bot_only = Monitor(settings, storage, FakeNotifier(), poll_non_telegram=False)
+        await bot_only.start()
+        try:
+            assert bot_only._tasks == {}
+            assert len(bot_only._instances) == 1
+        finally:
+            await bot_only.stop()
+
+        collector = Monitor(settings, storage, FakeNotifier(), poll_non_telegram=True)
+        await collector.start()
+        try:
+            assert len(collector._tasks) == 1
+        finally:
+            await collector.stop()
     finally:
         await storage.close()

@@ -15,6 +15,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from filelock import FileLock
+
 from .models import NewsItem
 from .storage import iso, utcnow
 
@@ -44,6 +46,8 @@ class MentionsLog:
         self.csv_path = Path(csv_path)
         self._lock = asyncio.Lock()
         self._file_lock = threading.Lock()
+        # Межпроцессный lock: collector и bot могут писать один и тот же лог.
+        self._cross_process_lock = FileLock(str(self.jsonl_path) + ".lock", timeout=15)
         self._seen: set[str] = set()
         self._loaded = False
 
@@ -74,7 +78,16 @@ class MentionsLog:
         except OSError as exc:  # pragma: no cover - права/диск
             logger.warning("Не удалось прочитать %s: %s", self.jsonl_path, exc)
 
-    def _record(self, item: NewsItem, matched: list[str]) -> dict[str, Any]:
+    def _record(
+        self,
+        item: NewsItem,
+        matched: list[str],
+        *,
+        sentiment: str | None = None,
+        sentiment_source: str | None = None,
+        sentiment_confidence: float | None = None,
+        needs_review: bool | None = None,
+    ) -> dict[str, Any]:
         found_at = iso(utcnow())
         return {
             "found_at": found_at,
@@ -87,10 +100,10 @@ class MentionsLog:
             "url": item.url,
             "uid": item.uid,
             "matched": list(matched),
-            "sentiment": None,
-            "sentiment_confidence": None,
-            "sentiment_source": None,
-            "sentiment_needs_review": None,
+            "sentiment": sentiment,
+            "sentiment_confidence": sentiment_confidence,
+            "sentiment_source": sentiment_source,
+            "sentiment_needs_review": (1 if needs_review else 0) if needs_review is not None else None,
         }
 
     def _append_sync(self, record: dict[str, Any]) -> None:
@@ -108,22 +121,46 @@ class MentionsLog:
                 row["matched"] = "; ".join(record.get("matched") or [])
                 writer.writerow([row.get(column, "") for column in CSV_COLUMNS])
 
-    async def write(self, item: NewsItem, matched: list[str]) -> bool:
+    async def write(
+        self,
+        item: NewsItem,
+        matched: list[str],
+        *,
+        sentiment: str | None = None,
+        sentiment_source: str | None = None,
+        sentiment_confidence: float | None = None,
+        needs_review: bool | None = None,
+    ) -> bool:
         """Пишет запись один раз. Возвращает False, если uid уже был в логе."""
         if not matched:
             return False
         key = self._key(item.source_id, item.uid)
+        record = self._record(
+            item,
+            matched,
+            sentiment=sentiment,
+            sentiment_source=sentiment_source,
+            sentiment_confidence=sentiment_confidence,
+            needs_review=needs_review,
+        )
         async with self._lock:
+            return await asyncio.to_thread(self._write_sync, key, record)
+
+    def _write_sync(self, key: str, record: dict[str, Any]) -> bool:
+        with self._cross_process_lock:
             if not self._loaded:
-                await asyncio.to_thread(self._load_seen)
+                self._load_seen()
             if key in self._seen:
                 return False
-            record = self._record(item, matched)
-            await asyncio.to_thread(self._append_sync, record)
+            self._append_sync(record)
             self._seen.add(key)
             return True
 
+    def _ensure_loaded_sync(self) -> None:
+        with self._cross_process_lock:
+            if not self._loaded:
+                self._load_seen()
+
     async def ensure_loaded(self) -> None:
         async with self._lock:
-            if not self._loaded:
-                await asyncio.to_thread(self._load_seen)
+            await asyncio.to_thread(self._ensure_loaded_sync)

@@ -1,0 +1,99 @@
+<form method="get" action="{{ form_action }}" class="filters">
+  <div class="filter-grid">
+    <label>Период с
+      <input type="date" name="date_from" value="{{ filters.date_from }}">
+    </label>
+    <label>по
+      <input type="date" name="date_to" value="{{ filters.date_to }}">
+    </label>
+    <label>Источник
+      <select name="source">
+        <option value="">Все</option>
+        {% for source in options.sources %}
+        <option value="{{ source.id }}" {% if filters.source == source.id %}selected{% endif %}>{{ source.title }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Автор
+      <select name="author">
+        <option value="">Все</option>
+        <option value="__none__" {% if filters.author == '__none__' %}selected{% endif %}>не указан</option>
+        {% for author in options.authors %}
+        <option value="{{ author }}" {% if filters.author == author %}selected{% endif %}>{{ author }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Тип источника
+      <select name="kind">
+        <option value="">Все</option>
+        {% for kind in options.kinds %}
+        <option value="{{ kind }}" {% if filters.kind == kind %}selected{% endif %}>{{ kind }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% if sentiment_active %}
+    <label>Тональность
+      <select name="sentiment">
+        <option value="">Все</option>
+        {% for value in ['positive', 'neutral', 'negative', 'unknown'] %}
+        <option value="{{ value }}" {% if filters.sentiment == value %}selected{% endif %}>{{ sentiment_labels.get(value, value) }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% endif %}
+    <label>Слово
+      <input type="text" name="word" value="{{ filters.word }}" list="word-options" placeholder="например, АВО">
+      <datalist id="word-options">
+        {% for word in options.words %}<option value="{{ word }}">{% endfor %}
+      </datalist>
+    </label>
+    <label>Поиск по тексту
+      <input type="search" name="q" value="{{ filters.q }}" placeholder="слова запроса">
+    </label>
+    <label>Отмечено
+      <select name="processed">
+        <option value="">Все</option>
+        <option value="1" {% if filters.processed == '1' %}selected{% endif %}>обработано</option>
+        <option value="0" {% if filters.processed == '0' %}selected{% endif %}>не обработано</option>
+      </select>
+    </label>
+    <label>Важное
+      <select name="important">
+        <option value="">Все</option>
+        <option value="1" {% if filters.important == '1' %}selected{% endif %}>важное</option>
+        <option value="0" {% if filters.important == '0' %}selected{% endif %}>не важное</option>
+      </select>
+    </label>
+    <label>Сортировка
+      <select name="sort">
+        {% for value, label in sort_options.items() %}
+        <option value="{{ value }}" {% if filters.sort == value %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>На странице
+      <select name="per_page">
+        {% for value in per_page_options %}
+        <option value="{{ value }}" {% if filters.per_page == value %}selected{% endif %}>{{ value }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% if show_group %}
+    <label>Группировка
+      <select name="group">
+        {% for value, label in group_labels.items() %}
+        <option value="{{ value }}" {% if group == value %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% endif %}
+    <label class="checkline">
+      <input type="checkbox" name="needs_review" value="1" {% if filters.needs_review %}checked{% endif %}>
+      на проверке
+    </label>
+  </div>
+  <div class="filter-actions">
+    <button type="submit" class="primary">Показать</button>
+    <a href="{{ reset_url }}">Сбросить</a>
+  </div>
+</form>

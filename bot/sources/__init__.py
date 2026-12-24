@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from ..config import AppSettings, SourceConfig
 from .base import BaseSource, SourceError
+from .forum import ForumSource
+from .pulse import PulseSource
 from .rss import DzenSource, GoogleNewsSource, RssSource
 from .telegram_bot import TelegramSource, find_telegram_source, message_text
 from .telegram_web import TelegramWebSource
@@ -14,12 +16,16 @@ SOURCE_CLASSES: dict[str, type[BaseSource]] = {
     "dzen": DzenSource,
     "telegram_web": TelegramWebSource,
     "telegram": TelegramSource,
+    "forum": ForumSource,
+    "pulse": PulseSource,
 }
 
 __all__ = [
     "BaseSource",
     "DzenSource",
+    "ForumSource",
     "GoogleNewsSource",
+    "PulseSource",
     "RssSource",
     "SourceError",
     "SOURCE_CLASSES",

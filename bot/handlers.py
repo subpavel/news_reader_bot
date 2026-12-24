@@ -869,7 +869,13 @@ def build_router(ctx: BotContext) -> Router:
         total = len(rows)
         limit = 5000
         rows = rows[:limit]
-        content = detail_rows_csv(rows, ctx.settings.timezone)
+        content = detail_rows_csv(
+            rows,
+            ctx.settings.timezone,
+            include_sentiment=(
+                ctx.settings.sentiment_enabled and ctx.settings.sentiment_mode == "active"
+            ),
+        )
         caption = f"Упоминания за {days} дн.: {total}"
         if total > limit:
             caption += f" (в файл попали первые {limit})"
@@ -1289,6 +1295,14 @@ def build_router(ctx: BotContext) -> Router:
             ).strip() or (user.username or "")
         if not author:
             author = message.chat.title or message.chat.full_name or ""
+        thread_label = ""
+        thread_id = getattr(message, "message_thread_id", None)
+        if getattr(message, "is_topic_message", False) or thread_id:
+            created = getattr(
+                getattr(message, "reply_to_message", None), "forum_topic_created", None
+            )
+            name = getattr(created, "name", None) if created is not None else None
+            thread_label = name or (f"ветка #{thread_id}" if thread_id else "")
         await ctx.monitor.handle_chat_message(
             chat_id=message.chat.id,
             chat_title=message.chat.title or message.chat.full_name or "",
@@ -1297,6 +1311,7 @@ def build_router(ctx: BotContext) -> Router:
             date=message.date,
             username=message.chat.username,
             author=author,
+            thread_label=thread_label,
         )
 
     @router.channel_post()

@@ -99,12 +99,16 @@ def _sentiment_of(row: dict[str, Any], name: str) -> str | None:
 
 
 def build_summary(
-    rows: list[dict[str, Any]], group_by: list[str], tz_name: str = "Europe/Moscow"
+    rows: list[dict[str, Any]],
+    group_by: list[str],
+    tz_name: str = "Europe/Moscow",
+    *,
+    include_sentiment: bool = True,
 ) -> dict[str, Any]:
     """Группирует строки и считает количества и тональные колонки."""
     tz = get_timezone(tz_name)
     total = len(rows)
-    has_sentiment = any(
+    has_sentiment = include_sentiment and any(
         _sentiment_of(row, "sentiment") not in {None, "unknown"}
         or bool(row.get("sentiment_needs_review"))
         for row in rows
@@ -267,32 +271,38 @@ async def build_report(
     *,
     user_id: int | None = None,
     tz_name: str = "Europe/Moscow",
+    include_sentiment: bool = True,
 ) -> dict[str, Any]:
     rows = await fetch_rows(storage, since, user_id=user_id)
-    return build_summary(rows, group_by, tz_name)
+    return build_summary(rows, group_by, tz_name, include_sentiment=include_sentiment)
 
 
-def detail_rows_csv(rows: list[dict[str, Any]], tz_name: str = "Europe/Moscow") -> bytes:
+def detail_rows_csv(
+    rows: list[dict[str, Any]],
+    tz_name: str = "Europe/Moscow",
+    *,
+    include_sentiment: bool = True,
+) -> bytes:
     """CSV с построчным журналом (для /export)."""
     tz = get_timezone(tz_name)
     buffer = io.StringIO()
     writer = csv.writer(buffer, delimiter=";")
-    writer.writerow(
-        ["Дата", "Источник", "Автор", "Заголовок", "Ссылка", "Совпадения", "Тональность", "Источник метки"]
-    )
+    headers = ["Дата", "Источник", "Автор", "Заголовок", "Ссылка", "Совпадения"]
+    if include_sentiment:
+        headers += ["Тональность", "Источник метки"]
+    writer.writerow(headers)
     for row in rows:
-        writer.writerow(
-            [
-                _row_time(row).astimezone(tz).strftime("%d.%m.%Y %H:%M"),
-                row.get("source_title") or row.get("source_id") or "",
-                row.get("author") or "",
-                row.get("title") or "",
-                row.get("url") or "",
-                "; ".join(row.get("matched") or []),
-                row.get("sentiment") or "",
-                row.get("sentiment_source") or "",
-            ]
-        )
+        cells = [
+            _row_time(row).astimezone(tz).strftime("%d.%m.%Y %H:%M"),
+            row.get("source_title") or row.get("source_id") or "",
+            row.get("author") or "",
+            row.get("title") or "",
+            row.get("url") or "",
+            "; ".join(row.get("matched") or []),
+        ]
+        if include_sentiment:
+            cells += [row.get("sentiment") or "", row.get("sentiment_source") or ""]
+        writer.writerow(cells)
     return ("\ufeff" + buffer.getvalue()).encode("utf-8")
 
 
@@ -330,6 +340,9 @@ async def _run_cli(argv: list[str] | None = None) -> int:
             group_by,
             user_id=args.user_id,
             tz_name=settings.timezone,
+            include_sentiment=(
+                settings.sentiment_enabled and settings.sentiment_mode == "active"
+            ),
         )
     finally:
         await storage.close()

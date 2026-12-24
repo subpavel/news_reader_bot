@@ -17,6 +17,7 @@ from .keywords import KeywordMatcher, read_keyword_lines
 from .mentions_log import MentionsLog
 from .models import NewsItem
 from .notifier import Notifier
+from .sentiment import SentimentService
 from .sources import BaseSource, SourceError, TelegramSource, build_source
 from .storage import Storage, iso, make_title_hash, utcnow
 
@@ -54,12 +55,19 @@ class Monitor:
         storage: Storage,
         notifier: Notifier,
         mentions_log: MentionsLog | None = None,
+        *,
+        poll_non_telegram: bool = True,
+        sentiment: SentimentService | None = None,
     ) -> None:
         self.settings = settings
         self.storage = storage
         self.notifier = notifier
         self.mentions_log = mentions_log
+        self.poll_non_telegram = poll_non_telegram
+        self.sentiment = sentiment
         self._matchers: dict[int, KeywordMatcher] = {}
+        self._source_sigs: dict[int, tuple] = {}
+        self._keyword_sigs: dict[int, tuple[str, ...]] = {}
         self._instances: dict[str, SourceInstance] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._bg_tasks: set[asyncio.Task[None]] = set()
@@ -111,13 +119,11 @@ class Monitor:
             connector=aiohttp.TCPConnector(ssl=ssl.create_default_context(cafile=certifi.where())),
         )
         self._stop.clear()
-        user_ids = await self.storage.user_ids()
-        for user_id in user_ids:
-            await self.reload_user_sources(user_id)
+        await self.sync_users(force=True)
         logger.info(
             "Запущен мониторинг: источников %d, пользователей %d",
             len(self._instances),
-            len(user_ids),
+            len(await self.storage.user_ids()),
         )
 
     async def stop(self) -> None:
@@ -156,8 +162,33 @@ class Monitor:
             self._matchers[user_id] = matcher
         return matcher
 
+    @staticmethod
+    def _configs_signature(configs: list[SourceConfig]) -> tuple:
+        return tuple((cfg.id, cfg.model_dump_json()) for cfg in configs)
+
+    async def sync_users(self, *, force: bool = False) -> None:
+        """Подхватывает новые/изменённые источники и слова (в т.ч. из другого процесса)."""
+        if force:
+            self._source_sigs.clear()
+            self._keyword_sigs.clear()
+        for user_id in await self.storage.user_ids():
+            labels = await self.storage.keyword_labels(user_id)
+            configs = await self.storage.user_sources(user_id)
+            keyword_sig = tuple(labels)
+            source_sig = self._configs_signature(configs)
+            keywords_changed = self._keyword_sigs.get(user_id) != keyword_sig
+            sources_changed = self._source_sigs.get(user_id) != source_sig
+            if not keywords_changed and not sources_changed:
+                continue
+            if keywords_changed:
+                self._keyword_sigs[user_id] = keyword_sig
+                self._matchers[user_id] = self._new_matcher(list(labels))
+            if sources_changed:
+                await self._rebuild_user_sources(user_id, configs)
+
     async def reload_keywords(self, user_id: int) -> int:
         labels = await self.storage.keyword_labels(user_id)
+        self._keyword_sigs[user_id] = tuple(labels)
         self._matchers[user_id] = self._new_matcher(labels)
         # запросы Google News / Дзена строятся из слов — пересобираем источники
         await self.reload_user_sources(user_id)
@@ -178,21 +209,32 @@ class Monitor:
     # --- источники пользователя ---------------------------------------
 
     async def reload_user_sources(self, user_id: int) -> None:
+        configs = await self.storage.user_sources(user_id)
+        await self._rebuild_user_sources(user_id, configs)
+
+    async def _rebuild_user_sources(
+        self, user_id: int, configs: list[SourceConfig]
+    ) -> None:
         matcher = await self.matcher_for(user_id)
+        self._source_sigs[user_id] = self._configs_signature(configs)
         prefix = f"{user_id}:"
         for key in [k for k in self._instances if k.startswith(prefix)]:
             task = self._tasks.pop(key, None)
             if task is not None:
                 task.cancel()
             self._instances.pop(key, None)
-        for cfg in await self.storage.user_sources(user_id):
+        for cfg in configs:
             if not cfg.enabled:
                 continue
             key = f"{user_id}:{cfg.id}"
             source = build_source(cfg, self.settings, matcher)
             instance = SourceInstance(user_id=user_id, cfg=cfg, source=source, key=key)
             self._instances[key] = instance
-            if self._session is not None and not isinstance(source, TelegramSource):
+            if (
+                self.poll_non_telegram
+                and self._session is not None
+                and not isinstance(source, TelegramSource)
+            ):
                 self._tasks[key] = asyncio.create_task(
                     self._poll_loop(instance), name=f"poll:{key}"
                 )
@@ -310,13 +352,37 @@ class Monitor:
             logger.exception("Ошибка проверки ключевых слов")
             return []
 
-    async def _write_mention(self, item: NewsItem, hits: list[str]) -> None:
+    async def _write_mention(self, item: NewsItem, hits: list[str], **kwargs) -> None:
         if not hits or self.mentions_log is None:
             return
         try:
-            await self.mentions_log.write(item, hits)
+            await self.mentions_log.write(item, hits, **kwargs)
         except Exception:  # pragma: no cover
             logger.exception("Не удалось записать упоминание в файл-лог")
+
+    async def _classify_and_log(self, item: NewsItem, hits: list[str]) -> None:
+        fields: dict = {}
+        try:
+            if self.sentiment is not None and self.sentiment.enabled:
+                fields = await self.sentiment.classify(item, hits)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # pragma: no cover
+            logger.exception("Ошибка тональности для %s:%s", item.source_id, item.uid)
+        await self._write_mention(
+            item,
+            hits,
+            sentiment=fields.get("sentiment"),
+            sentiment_source=fields.get("sentiment_source"),
+            sentiment_confidence=fields.get("sentiment_confidence"),
+            needs_review=bool(fields.get("sentiment_needs_review")),
+        )
+
+    async def _schedule_mention(self, item: NewsItem, hits: list[str]) -> None:
+        if self.sentiment is not None and self.sentiment.enabled:
+            self._spawn(self._classify_and_log(item, hits))
+        else:
+            await self._write_mention(item, hits)
 
     async def _notify_item(self, user_id: int, item: NewsItem) -> int:
         """Отправляет уведомление с учётом дедупликации и возраста материала."""
@@ -362,6 +428,13 @@ class Monitor:
             sent += await self._notify_item(user_id, self._row_to_item(row))
         return sent
 
+    async def flush_pending_all(self, limit_per_user: int = 10) -> int:
+        """Досылает очередь уведомлений всем пользователям (для отдельного бота)."""
+        sent = 0
+        for user_id in await self.storage.user_ids():
+            sent += await self._flush_pending(user_id, limit_per_user)
+        return sent
+
     async def _process_items(
         self, instance: SourceInstance, items: list[NewsItem]
     ) -> tuple[int, int]:
@@ -400,14 +473,14 @@ class Monitor:
             if not hits:
                 continue
             matched += 1
-            await self._write_mention(item, hits)
+            item.matched = hits
+            await self._schedule_mention(item, hits)
 
             if not should_notify:
                 # Базовый/устаревший материал: не ставим в очередь уведомлений.
                 await self.storage.mark_notified(user_id, item.source_id, item.uid)
                 continue
 
-            item.matched = hits
             if sent >= self.settings.max_notifications_per_poll:
                 logger.warning(
                     "Пользователь %s: достигнут лимит уведомлений за цикл (%d), "
@@ -434,6 +507,7 @@ class Monitor:
         date: datetime | None,
         username: str | None,
         author: str = "",
+        thread_label: str = "",
     ) -> int:
         """Обрабатывает сообщение чата для всех пользователей, следящих за ним."""
         if not text.strip():
@@ -456,6 +530,7 @@ class Monitor:
                 date=date,
                 username=username,
                 author=author,
+                thread_label=thread_label,
             )
             if await self.storage.post_exists(user_id, item.source_id, item.uid):
                 continue
@@ -467,7 +542,7 @@ class Monitor:
             if not hits:
                 continue
             item.matched = hits
-            await self._write_mention(item, hits)
+            await self._schedule_mention(item, hits)
             await self.storage.record_poll(
                 self.stats_key(instance), ok=True, fetched=1, matched=1
             )

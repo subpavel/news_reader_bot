@@ -362,3 +362,38 @@ async def test_migration_from_global_schema(workdir: Path) -> None:
         assert (await cursor.fetchone())["search_text"] == ""
     finally:
         await storage.close()
+
+@pytest.mark.asyncio
+async def test_source_selectors_roundtrip(workdir: Path) -> None:
+    storage = Storage(workdir / "db.sqlite3")
+    await storage.connect()
+    try:
+        await storage.touch_user(1)
+        cfg = SourceConfig(
+            id="forum",
+            type="forum",
+            title="Форум",
+            url="https://example.com/forum",
+            item_selector=".post",
+            title_selector=".title",
+            text_selector=".body",
+            author_selector=".author",
+            link_selector="a",
+            date_selector="time",
+        )
+        await storage.add_user_source(1, cfg)
+        loaded = (await storage.user_sources(1))[0]
+        assert loaded.item_selector == ".post"
+        assert loaded.title_selector == ".title"
+        assert loaded.text_selector == ".body"
+        assert loaded.author_selector == ".author"
+        assert loaded.link_selector == "a"
+        assert loaded.date_selector == "time"
+
+        pulse = SourceConfig(id="pulse", type="pulse", title="Пульс", username="ivan")
+        await storage.add_user_source(1, pulse)
+        pulse_loaded = [s for s in await storage.user_sources(1) if s.id == "pulse"][0]
+        assert pulse_loaded.type == "pulse"
+        assert pulse_loaded.username == "ivan"
+    finally:
+        await storage.close()

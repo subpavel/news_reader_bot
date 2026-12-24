@@ -75,6 +75,12 @@ CREATE TABLE IF NOT EXISTS user_sources (
     query        TEXT,
     username     TEXT,
     chat_id      TEXT,
+    item_selector  TEXT NOT NULL DEFAULT '',
+    title_selector TEXT NOT NULL DEFAULT '',
+    text_selector  TEXT NOT NULL DEFAULT '',
+    author_selector TEXT NOT NULL DEFAULT '',
+    link_selector  TEXT NOT NULL DEFAULT '',
+    date_selector  TEXT NOT NULL DEFAULT '',
     interval_sec INTEGER,
     max_items    INTEGER NOT NULL DEFAULT 30,
     window_days  INTEGER NOT NULL DEFAULT 7,
@@ -238,6 +244,15 @@ class Storage:
         """Переносит данные из старой глобальной схемы в пользовательскую."""
         await self._ensure_column("users", "paused", "INTEGER NOT NULL DEFAULT 0")
         await self._ensure_column("users", "defaults_seeded", "INTEGER NOT NULL DEFAULT 0")
+        for column in (
+            "item_selector",
+            "title_selector",
+            "text_selector",
+            "author_selector",
+            "link_selector",
+            "date_selector",
+        ):
+            await self._ensure_column("user_sources", column, "TEXT NOT NULL DEFAULT ''")
         if "bot_started" not in await self._columns("users"):
             await self._ensure_column("users", "bot_started", "INTEGER NOT NULL DEFAULT 0")
             # Старые пользователи уже общались с ботом — считаем, что чат открыт.
@@ -550,6 +565,12 @@ class Storage:
                 "query": row["query"],
                 "username": row["username"],
                 "chat_id": row["chat_id"],
+                "item_selector": row["item_selector"] or "",
+                "title_selector": row["title_selector"] or "",
+                "text_selector": row["text_selector"] or "",
+                "author_selector": row["author_selector"] or "",
+                "link_selector": row["link_selector"] or "",
+                "date_selector": row["date_selector"] or "",
                 "interval_sec": row["interval_sec"],
                 "max_items": int(row["max_items"]),
                 "window_days": int(row["window_days"]),
@@ -570,9 +591,11 @@ class Storage:
                 """
                 INSERT INTO user_sources
                     (user_id, source_id, type, title, enabled, url, query,
-                     username, chat_id, interval_sec, max_items, window_days,
+                     username, chat_id, item_selector, title_selector, text_selector,
+                     author_selector, link_selector, date_selector,
+                     interval_sec, max_items, window_days,
                      language, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(user_id, source_id) DO UPDATE SET
                     type = excluded.type,
                     title = excluded.title,
@@ -581,6 +604,12 @@ class Storage:
                     query = excluded.query,
                     username = excluded.username,
                     chat_id = excluded.chat_id,
+                    item_selector = excluded.item_selector,
+                    title_selector = excluded.title_selector,
+                    text_selector = excluded.text_selector,
+                    author_selector = excluded.author_selector,
+                    link_selector = excluded.link_selector,
+                    date_selector = excluded.date_selector,
                     interval_sec = excluded.interval_sec,
                     max_items = excluded.max_items,
                     window_days = excluded.window_days,
@@ -596,6 +625,12 @@ class Storage:
                     cfg.query,
                     cfg.username,
                     cfg.chat_id,
+                    cfg.item_selector,
+                    cfg.title_selector,
+                    cfg.text_selector,
+                    cfg.author_selector,
+                    cfg.link_selector,
+                    cfg.date_selector,
                     cfg.interval_sec,
                     cfg.max_items,
                     cfg.window_days,
@@ -664,7 +699,13 @@ class Storage:
             "sentiment_p_neutral": row["sentiment_p_neutral"],
             "sentiment_p_negative": row["sentiment_p_negative"],
             "sentiment_confidence": row["sentiment_confidence"],
+            "sentiment_relevant_p": row["sentiment_relevant_p"],
             "sentiment_source": row["sentiment_source"],
+            "sentiment_provider": row["sentiment_provider"],
+            "sentiment_model": row["sentiment_model"],
+            "sentiment_prompt_version": row["sentiment_prompt_version"],
+            "sentiment_cost_rub": row["sentiment_cost_rub"],
+            "sentiment_at": row["sentiment_at"],
             "sentiment_needs_review": bool(row["sentiment_needs_review"]),
             "processed": bool(row["processed"]),
             "important": bool(row["important"]),
@@ -721,6 +762,104 @@ class Storage:
             )
             row = await cursor.fetchone()
             return int(row["id"]) if row else 0
+
+    # --- тональность ----------------------------------------------------
+
+    @staticmethod
+    def _canonical_post_condition() -> str:
+        return (
+            "p.id = (SELECT MIN(p2.id) FROM posts p2 "
+            "WHERE p2.source_id = p.source_id AND p2.uid = p.uid AND p2.is_match = 1)"
+        )
+
+    async def sentiment_for(self, source_id: str, uid: str) -> dict[str, Any] | None:
+        cursor = await self.db.execute(
+            "SELECT * FROM posts WHERE source_id = ? AND uid = ? AND is_match = 1 "
+            "ORDER BY (CASE WHEN sentiment_source = 'manual' THEN 0 ELSE 1 END), id LIMIT 1",
+            (source_id, uid),
+        )
+        row = await cursor.fetchone()
+        return self._post_dict(row) if row is not None else None
+
+    async def sentiment_pending(self, limit: int = 50) -> list[dict[str, Any]]:
+        cursor = await self.db.execute(
+            f"""
+            SELECT p.* FROM posts p
+            WHERE p.is_match = 1
+              AND p.sentiment_source IS NULL
+              AND {self._canonical_post_condition()}
+            ORDER BY COALESCE(p.published_at, p.found_at) ASC
+            LIMIT ?
+            """,
+            (int(limit),),
+        )
+        return [self._post_dict(row) for row in await cursor.fetchall()]
+
+    async def sentiment_candidates(
+        self,
+        since: datetime,
+        *,
+        provider: str,
+        model: str,
+        prompt_version: str,
+        force: bool = False,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        query = f"""
+            SELECT p.* FROM posts p
+            WHERE p.is_match = 1
+              AND COALESCE(p.published_at, p.found_at) >= ?
+              AND COALESCE(p.sentiment_source, '') <> 'manual'
+              AND {self._canonical_post_condition()}
+        """
+        params: list[Any] = [iso(since)]
+        if not force:
+            query += (
+                " AND (p.sentiment_source IS NULL OR p.sentiment = 'unknown' OR NOT ("
+                "p.sentiment_provider = ? AND p.sentiment_model = ? "
+                "AND p.sentiment_prompt_version = ?))"
+            )
+            params.extend([provider, model, prompt_version])
+        query += " ORDER BY COALESCE(p.published_at, p.found_at) DESC"
+        if limit is not None:
+            query += " LIMIT ?"
+            params.append(int(limit))
+        cursor = await self.db.execute(query, params)
+        return [self._post_dict(row) for row in await cursor.fetchall()]
+
+    async def update_sentiment(
+        self, source_id: str, uid: str, fields: dict[str, Any]
+    ) -> int:
+        """Пишет результат тональности во все копии поста, кроме ручных меток."""
+        allowed = {
+            "sentiment",
+            "sentiment_p_positive",
+            "sentiment_p_neutral",
+            "sentiment_p_negative",
+            "sentiment_confidence",
+            "sentiment_relevant_p",
+            "sentiment_source",
+            "sentiment_provider",
+            "sentiment_model",
+            "sentiment_prompt_version",
+            "sentiment_raw",
+            "sentiment_cost_rub",
+            "sentiment_at",
+            "sentiment_needs_review",
+        }
+        updates = {key: value for key, value in fields.items() if key in allowed}
+        if not updates:
+            return 0
+        assignments = ", ".join(f"{key} = ?" for key in updates)
+        params: list[Any] = list(updates.values()) + [source_id, uid]
+        async with self._lock:
+            cursor = await self.db.execute(
+                f"UPDATE posts SET {assignments} WHERE source_id = ? AND uid = ? "
+                "AND COALESCE(sentiment_source, '') <> 'manual'",
+                params,
+            )
+            await self.db.commit()
+            return cursor.rowcount
 
     async def mark_notified(self, user_id: int, source_id: str, uid: str) -> None:
         async with self._lock:

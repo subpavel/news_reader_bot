@@ -14,12 +14,13 @@ from aiogram.exceptions import TelegramUnauthorizedError
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand
 
+from .bootstrap import backfill_search_text
 from .config import AppSettings
 from .handlers import BotContext, UserTracker, build_router
-from .keywords import KeywordMatcher, read_keyword_lines
 from .mentions_log import MentionsLog
 from .monitor import Monitor
 from .notifier import Notifier
+from .sentiment import SentimentService
 from .sources import TelegramSource
 from .storage import Storage
 
@@ -112,28 +113,26 @@ async def _cleanup_loop(storage: Storage, ttl_days: int) -> None:
         await asyncio.sleep(24 * 3600)
 
 
-async def run(settings: AppSettings) -> None:
+async def run(settings: AppSettings, *, bot_only: bool = False) -> None:
     storage = Storage(settings.database_file)
     await storage.connect()
 
     bot = build_bot(settings)
     notifier = Notifier(bot, storage, settings)
     mentions_log = MentionsLog(settings.mentions_log_file, settings.mentions_csv_file)
-    monitor = Monitor(settings, storage, notifier, mentions_log=mentions_log)
+    sentiment = SentimentService(settings, storage)
+    monitor = Monitor(
+        settings,
+        storage,
+        notifier,
+        mentions_log=mentions_log,
+        poll_non_telegram=not bot_only,
+        sentiment=sentiment,
+    )
 
     # Тем, кто уже в базе, выдаём дефолтные слова и источники (если ещё не выданы).
     await monitor.seed_all_defaults()
-
-    lemmatizer = KeywordMatcher(
-        entries=read_keyword_lines(settings.keywords_path),
-        morphology=settings.keywords.morphology,
-        min_token_length=settings.keywords.min_token_length,
-        max_text_chars=settings.keywords.max_text_chars,
-        case_sensitive_acronyms=settings.keywords.case_sensitive_acronyms,
-    )
-    backfilled = await storage.backfill_search_text(lemmatizer.lemmatize)
-    if backfilled:
-        logger.info("Поисковый индекс заполнен для %d постов", backfilled)
+    await backfill_search_text(settings, storage)
 
     ctx = BotContext(
         settings=settings,
@@ -150,18 +149,45 @@ async def run(settings: AppSettings) -> None:
     router.message.outer_middleware(tracker)
     router.callback_query.outer_middleware(tracker)
     dispatcher.include_router(router)
-    cleanup_task: asyncio.Task[None] | None = None
+    bg_tasks: list[asyncio.Task[None]] = []
+    pending_task: asyncio.Task[None] | None = None
+    sync_task: asyncio.Task[None] | None = None
+
+    async def pending_loop() -> None:
+        while True:
+            await asyncio.sleep(10)
+            try:
+                await monitor.flush_pending_all(limit_per_user=10)
+            except asyncio.CancelledError:  # pragma: no cover
+                raise
+            except Exception:  # pragma: no cover
+                logger.exception("Ошибка отправки очереди уведомлений")
+
+    async def sync_loop() -> None:
+        while True:
+            await asyncio.sleep(20)
+            try:
+                await monitor.sync_users()
+            except asyncio.CancelledError:  # pragma: no cover
+                raise
+            except Exception:  # pragma: no cover
+                logger.exception("Ошибка синхронизации настроек пользователей")
 
     async def on_startup() -> None:
-        nonlocal cleanup_task
+        nonlocal pending_task, sync_task
         if not settings.allowed_user_ids:
             logger.warning(
                 "ALLOWED_USER_IDS не задан — бот открыт любому пользователю Telegram. "
                 "Ограничьте доступ в .env, чтобы принимались только нужные user_id."
             )
         me = await bot.get_me()
-        logger.info("Бот @%s запущен", me.username)
+        logger.info("Бот @%s запущен%s", me.username, " (только Telegram)" if bot_only else "")
         await bot.set_my_commands(BOT_COMMANDS)
+        if sentiment.enabled:
+            await sentiment.start()
+            bg_tasks.append(
+                asyncio.create_task(sentiment.pending_loop(), name="sentiment")
+            )
         await monitor.start()
         await check_telegram_sources(
             bot,
@@ -171,18 +197,32 @@ async def run(settings: AppSettings) -> None:
                 if isinstance(instance.source, TelegramSource)
             ],
         )
-        cleanup_task = asyncio.create_task(
-            _cleanup_loop(storage, settings.dedupe_ttl_days), name="cleanup"
-        )
+        if not bot_only:
+            bg_tasks.append(
+                asyncio.create_task(
+                    _cleanup_loop(storage, settings.dedupe_ttl_days), name="cleanup"
+                )
+            )
+        pending_task = asyncio.create_task(pending_loop(), name="pending")
+        sync_task = asyncio.create_task(sync_loop(), name="sync")
 
     async def on_shutdown() -> None:
-        nonlocal cleanup_task, stopped
+        nonlocal stopped
         if stopped:
             return
         stopped = True
-        if cleanup_task is not None:
-            cleanup_task.cancel()
+        for task in bg_tasks:
+            task.cancel()
+        for task in (pending_task, sync_task):
+            if task is not None:
+                task.cancel()
+        if bg_tasks:
+            await asyncio.gather(*bg_tasks, return_exceptions=True)
+        for task in (pending_task, sync_task):
+            if task is not None:
+                await asyncio.gather(task, return_exceptions=True)
         await monitor.stop()
+        await sentiment.close()
         await storage.close()
         await bot.session.close()
 

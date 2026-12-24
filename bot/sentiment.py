@@ -1,0 +1,859 @@
+"""Опциональная тональность упоминаний: провайдеры, правила, предохранитель.
+
+CLI:
+    python -m bot.sentiment --reclassify --since 30d --provider llm
+    python -m bot.sentiment --evaluate labels.csv
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import csv
+import json
+import logging
+import re
+import ssl
+import sys
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import aiohttp
+import certifi
+
+from .config import ConfigError, AppSettings, load_settings
+from .models import NewsItem
+from .report import parse_since
+from .storage import Storage, iso, utcnow
+
+logger = logging.getLogger(__name__)
+
+TARGET = "АВО"
+POSITIVE_WORDS = re.compile(
+    r"поддерж\w*|одобр\w*|поздрав\w*|поблагодар\w*|призна\w+ заслуг|"
+    r"защит\w*|в поддержку|конструктивн\w+ предложен\w*|высоко оцени\w*",
+    re.IGNORECASE,
+)
+NEGATIVE_WORDS = re.compile(
+    r"критик\w*|раскритик\w*|обвин\w*|скандал\w*|претенз\w*|провал\w*|"
+    r"мошенн\w*|обман\w*|негативн\w*|возмущ\w*|жалоб\w*|дискредит\w*",
+    re.IGNORECASE,
+)
+
+
+class SentimentProviderError(RuntimeError):
+    pass
+
+
+@dataclass
+class RawSentiment:
+    probabilities: dict[str, float] = field(default_factory=dict)
+    confidence: float | None = None
+    relevant: float | None = None
+    cost_rub: float | None = None
+    raw: str = ""
+    evidence: str = ""
+
+
+def _as_prob(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number > 1.0 and number <= 100.0:
+        number /= 100.0
+    return max(0.0, min(1.0, number))
+
+
+def _dig(data: Any, *keys: str) -> Any:
+    current = data
+    for key in keys:
+        if not isinstance(current, dict):
+            return None
+        current = current.get(key)
+    return current
+
+
+def _first_number(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return 1.0 if value else 0.0
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, dict):
+        for key in ("value", "probability", "noul", "score", "confidence"):
+            if key in value:
+                found = _first_number(value[key])
+                if found is not None:
+                    return found
+        for inner in value.values():
+            found = _first_number(inner)
+            if found is not None:
+                return found
+    return None
+
+
+def _first_str(value: Any) -> str | None:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        for key in ("value", "choice", "label", "answer"):
+            inner = value.get(key)
+            if isinstance(inner, str):
+                return inner
+        for inner in value.values():
+            found = _first_str(inner)
+            if found:
+                return found
+    return None
+
+
+def _normalize_probs(raw: Any) -> dict[str, float]:
+    probs: dict[str, float] = {}
+    if isinstance(raw, dict):
+        for key in ("positive", "neutral", "negative"):
+            value = _as_prob(raw.get(key))
+            if value is not None:
+                probs[key] = value
+    return probs
+
+
+def _ensure_probs(sentiment: str | None, confidence: float | None, probs: dict[str, float]) -> dict[str, float]:
+    if probs:
+        return probs
+    label = (sentiment or "neutral").lower()
+    if label not in {"positive", "neutral", "negative"}:
+        label = "neutral"
+    conf = _as_prob(confidence) or 0.5
+    rest = max(0.0, (1.0 - conf) / 2)
+    return {
+        key: (conf if key == label else rest)
+        for key in ("positive", "neutral", "negative")
+    }
+
+
+def parse_jev_response(data: dict[str, Any]) -> tuple[RawSentiment, str | None]:
+    answers = data.get("answers") if isinstance(data, dict) else {}
+    relevant = _first_number(_dig(answers, "is_relevant", "noul"))
+    sentiment_node = _dig(answers, "sentiment") or {}
+    probs_raw = _dig(sentiment_node, "probabilities")
+    probs = _normalize_probs(probs_raw)
+    choice = _first_str(_dig(sentiment_node, "choice"))
+    confidence = _first_number(_dig(sentiment_node, "confidence"))
+    probs = _ensure_probs(choice, confidence, probs)
+    cost = _first_number(_dig(data, "usage", "cost_rub"))
+    return (
+        RawSentiment(
+            probabilities=probs,
+            confidence=confidence,
+            relevant=relevant,
+            cost_rub=cost,
+            raw=json.dumps(data, ensure_ascii=False)[:30000],
+        ),
+        choice,
+    )
+
+
+def parse_llm_content(content: str) -> RawSentiment:
+    text = (content or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.S)
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise SentimentProviderError(f"LLM вернул не JSON: {text[:160]!r}") from exc
+    if not isinstance(data, dict):
+        raise SentimentProviderError("LLM вернул не JSON-объект")
+    probs = _normalize_probs(data.get("probabilities"))
+    sentiment = str(data.get("sentiment") or "").lower()
+    if sentiment not in {"positive", "neutral", "negative"}:
+        sentiment = "neutral"
+    confidence = _as_prob(data.get("confidence"))
+    probs = _ensure_probs(sentiment, confidence, probs)
+    relevant_value = data.get("relevant")
+    relevant = _first_number(relevant_value)
+    if relevant is None and isinstance(relevant_value, str):
+        relevant = 1.0 if relevant_value.lower() in {"true", "yes", "1", "да"} else 0.0
+    return RawSentiment(
+        probabilities=probs,
+        confidence=confidence,
+        relevant=relevant,
+        raw=json.dumps(data, ensure_ascii=False)[:30000],
+        evidence=str(data.get("evidence") or "")[:1000],
+    )
+
+
+def decide_sentiment(raw: RawSentiment, settings: AppSettings) -> dict[str, Any]:
+    probs = {key: float(raw.probabilities.get(key) or 0.0) for key in ("positive", "neutral", "negative")}
+    max_prob = max(probs.values()) if probs else 0.0
+    relevant = raw.relevant if raw.relevant is not None else 1.0
+    confidence = raw.confidence if raw.confidence is not None else max_prob
+    if relevant < settings.sentiment_min_relevance:
+        return {
+            "sentiment": "unknown",
+            "needs_review": False,
+            "confidence": confidence,
+            "probabilities": probs,
+            "relevant": relevant,
+        }
+    if probs["negative"] >= settings.sentiment_neg_threshold:
+        sentiment = "negative"
+    elif probs["positive"] >= settings.sentiment_pos_threshold:
+        sentiment = "positive"
+    else:
+        sentiment = "neutral"
+    needs_review = False
+    if max_prob < settings.sentiment_review_zone:
+        sentiment = "neutral"
+        needs_review = True
+    return {
+        "sentiment": sentiment,
+        "needs_review": needs_review,
+        "confidence": confidence,
+        "probabilities": probs,
+        "relevant": relevant,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Провайдеры
+
+
+class BaseProvider:
+    name = "base"
+
+    def __init__(self, settings: AppSettings) -> None:
+        self.settings = settings
+
+    @property
+    def model(self) -> str:
+        return ""
+
+    def ready(self) -> bool:
+        return True
+
+    async def classify(self, state: dict[str, Any], session: aiohttp.ClientSession) -> RawSentiment:
+        raise NotImplementedError
+
+    def retries(self) -> int:
+        return 0
+
+
+class JevProvider(BaseProvider):
+    name = "jev"
+
+    @property
+    def model(self) -> str:
+        return self.settings.jev_model
+
+    def ready(self) -> bool:
+        return bool(self.settings.jev_base_url and self.settings.jev_api_key)
+
+    def retries(self) -> int:
+        return max(0, self.settings.jev_max_retries)
+
+    async def classify(self, state: dict[str, Any], session: aiohttp.ClientSession) -> RawSentiment:
+        payload = {
+            "model": self.settings.jev_model,
+            "state": state,
+            "questions": {
+                "is_relevant": {
+                    "type": "noul",
+                    "instructions": "Текст содержит упоминание организации АВО, а не другого субъекта?",
+                },
+                "sentiment": {
+                    "type": "choice",
+                    "instructions": (
+                        "Тональность упоминания АВО по отношению к самой организации, "
+                        "а не к рынку или другим лицам. neutral — если явной оценки АВО "
+                        "нет или оценки сбалансированы."
+                    ),
+                    "criteria": {
+                        "positive": "Поддержка, одобрение, признание заслуг, конструктивное предложение в адрес АВО",
+                        "neutral": "Факт, цитата, повестка, упоминание без оценки АВО",
+                        "negative": "Критика, обвинения, скандал, претензии, провал, негативная оценка АВО",
+                    },
+                },
+                "importance": {
+                    "type": "score",
+                    "instructions": "Насколько важно упоминание для АВО?",
+                    "criteria": ["Фоновое упоминание", "Заметное упоминание", "Требует реакции"],
+                },
+            },
+        }
+        headers = {
+            "Authorization": f"Bearer {self.settings.jev_api_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        timeout = aiohttp.ClientTimeout(total=self.settings.jev_timeout_sec)
+        async with session.post(
+            self.settings.jev_base_url, json=payload, headers=headers, timeout=timeout
+        ) as response:
+            body = await response.text()
+            if response.status >= 400:
+                raise SentimentProviderError(
+                    f"Jev HTTP {response.status}: {body[:200]}"
+                )
+        try:
+            data = json.loads(body)
+        except json.JSONDecodeError as exc:
+            raise SentimentProviderError(f"Jev вернул не JSON: {body[:200]!r}") from exc
+        if not isinstance(data, dict):
+            raise SentimentProviderError("Jev вернул не объект")
+        raw, _ = parse_jev_response(data)
+        return raw
+
+
+class LlmProvider(BaseProvider):
+    name = "llm"
+
+    @property
+    def model(self) -> str:
+        return self.settings.llm_model
+
+    def ready(self) -> bool:
+        return bool(self.settings.llm_base_url and self.settings.llm_model)
+
+    def retries(self) -> int:
+        return max(0, self.settings.llm_max_retries)
+
+    async def classify(self, state: dict[str, Any], session: aiohttp.ClientSession) -> RawSentiment:
+        url = self.settings.llm_base_url.rstrip("/")
+        if not url.endswith("/chat/completions"):
+            url += "/chat/completions"
+        prompt = (
+            "Оцени тональность упоминания организации АВО в тексте. "
+            "Оценивай отношение именно к АВО, а не к рынку или другим лицам. "
+            "Верни строго JSON: {\"relevant\": true|false, \"sentiment\": "
+            "\"positive\"|\"neutral\"|\"negative\", \"confidence\": 0..1, "
+            "\"probabilities\": {\"positive\": 0..1, \"neutral\": 0..1, "
+            "\"negative\": 0..1}, \"evidence\": \"краткая цитата\"}. "
+            "neutral — если явной оценки АВО нет или оценки сбалансированы."
+        )
+        payload = {
+            "model": self.settings.llm_model,
+            "temperature": self.settings.llm_temperature,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": prompt},
+                {
+                    "role": "user",
+                    "content": json.dumps(state, ensure_ascii=False),
+                },
+            ],
+        }
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if self.settings.llm_api_key:
+            headers["Authorization"] = f"Bearer {self.settings.llm_api_key}"
+        timeout = aiohttp.ClientTimeout(total=self.settings.llm_timeout_sec)
+        async with session.post(url, json=payload, headers=headers, timeout=timeout) as response:
+            body = await response.text()
+            if response.status >= 400:
+                raise SentimentProviderError(f"LLM HTTP {response.status}: {body[:200]}")
+        try:
+            data = json.loads(body)
+            content = data["choices"][0]["message"]["content"]
+        except (json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
+            raise SentimentProviderError(f"LLM: неожиданный ответ: {body[:200]!r}") from exc
+        raw = parse_llm_content(str(content))
+        usage = data.get("usage") if isinstance(data, dict) else None
+        if isinstance(usage, dict) and raw.cost_rub is None:
+            raw.cost_rub = None  # стоимость не документирована — не выдумываем
+        return raw
+
+
+class RuleProvider(BaseProvider):
+    name = "rule"
+
+    @property
+    def model(self) -> str:
+        return "rule-v1"
+
+    def ready(self) -> bool:
+        return True
+
+    async def classify(self, state: dict[str, Any], session: aiohttp.ClientSession) -> RawSentiment:
+        text = " ".join(
+            str(state.get(key) or "") for key in ("title", "text")
+        )
+        positive = bool(POSITIVE_WORDS.search(text))
+        negative = bool(NEGATIVE_WORDS.search(text))
+        if negative and not positive:
+            probabilities = {"positive": 0.1, "neutral": 0.2, "negative": 0.7}
+            confidence = 0.7
+            evidence = "негативные маркеры"
+        elif positive and not negative:
+            probabilities = {"positive": 0.7, "neutral": 0.2, "negative": 0.1}
+            confidence = 0.7
+            evidence = "позитивные маркеры"
+        else:
+            probabilities = {"positive": 0.2, "neutral": 0.6, "negative": 0.2}
+            confidence = 0.6
+            evidence = "нейтрально/смешанно"
+        return RawSentiment(
+            probabilities=probabilities,
+            confidence=confidence,
+            relevant=1.0,
+            raw=json.dumps(
+                {"probabilities": probabilities, "evidence": evidence}, ensure_ascii=False
+            ),
+            evidence=evidence,
+        )
+
+
+PROVIDER_CLASSES: dict[str, type[BaseProvider]] = {
+    "jev": JevProvider,
+    "llm": LlmProvider,
+    "rule": RuleProvider,
+}
+
+
+def _row_to_item(row: dict[str, Any]) -> NewsItem:
+    published = row.get("published_at") or row.get("found_at")
+    parsed = None
+    if published:
+        try:
+            parsed = datetime.fromisoformat(str(published))
+        except ValueError:
+            parsed = None
+    return NewsItem(
+        source_id=str(row["source_id"]),
+        source_title=str(row.get("source_title") or row["source_id"]),
+        source_kind=str(row.get("source_kind") or ""),
+        uid=str(row["uid"]),
+        title=str(row.get("title") or ""),
+        text=str(row.get("text") or ""),
+        author=str(row.get("author") or ""),
+        url=row.get("url"),
+        published_at=parsed,
+        matched=list(row.get("matched") or []),
+    )
+
+
+def build_state(item: NewsItem, matched: list[str], settings: AppSettings) -> dict[str, Any]:
+    haystack = "\n".join(part for part in (item.title, item.text) if part)
+    needle = matched[0] if matched else ""
+    index = haystack.casefold().find(needle.casefold()) if needle else -1
+    max_chars = max(100, settings.sentiment_max_chars)
+    if index < 0:
+        fragment = haystack[:max_chars]
+    else:
+        start = max(0, index - 500)
+        fragment = haystack[start : start + max_chars]
+    return {
+        "source": item.source_title,
+        "author": item.author,
+        "title": item.title,
+        "text": fragment,
+        "target": TARGET,
+    }
+
+
+class SentimentService:
+    """Классификация и запись тональности с цепочкой провайдеров и предохранителем."""
+
+    def __init__(
+        self,
+        settings: AppSettings,
+        storage: Storage,
+        session: aiohttp.ClientSession | None = None,
+    ) -> None:
+        self.settings = settings
+        self.storage = storage
+        self._session = session
+        self._own_session = False
+        self.providers: dict[str, BaseProvider] = {
+            name: cls(settings) for name, cls in PROVIDER_CLASSES.items()
+        }
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._breaker: dict[str, dict[str, float]] = {}
+
+    @property
+    def enabled(self) -> bool:
+        return (
+            self.settings.sentiment_enabled
+            and self.settings.sentiment_mode != "off"
+            and self.settings.sentiment_provider not in {"none", "manual"}
+        )
+
+    @property
+    def show_in_tables(self) -> bool:
+        return self.enabled and self.settings.sentiment_mode == "active"
+
+    async def start(self) -> None:
+        if self._session is None:
+            self._own_session = True
+            self._session = aiohttp.ClientSession(
+                headers={"User-Agent": self.settings.user_agent},
+                connector=aiohttp.TCPConnector(
+                    ssl=ssl.create_default_context(cafile=certifi.where())
+                ),
+            )
+
+    async def close(self) -> None:
+        if self._own_session and self._session is not None:
+            await self._session.close()
+            self._session = None
+            self._own_session = False
+
+    # --- предохранитель ------------------------------------------------
+
+    def _breaker_open(self, provider: str) -> bool:
+        state = self._breaker.get(provider)
+        if not state:
+            return False
+        if time.monotonic() < state.get("until", 0.0):
+            return True
+        self._breaker.pop(provider, None)
+        return False
+
+    def _breaker_success(self, provider: str) -> None:
+        self._breaker.pop(provider, None)
+
+    def _breaker_fail(self, provider: str) -> None:
+        state = self._breaker.setdefault(provider, {"fails": 0.0, "until": 0.0})
+        state["fails"] += 1.0
+        if state["fails"] >= max(1, self.settings.sentiment_breaker_fails):
+            state["until"] = time.monotonic() + self.settings.sentiment_breaker_pause_sec
+            state["fails"] = 0.0
+            logger.warning(
+                "Провайдер тональности %s поставлен на паузу на %s с",
+                provider,
+                self.settings.sentiment_breaker_pause_sec,
+            )
+
+    # --- цепочка -------------------------------------------------------
+
+    def _chain(self) -> list[str]:
+        chain = [
+            part.strip()
+            for part in self.settings.sentiment_fallback_chain.split(",")
+            if part.strip()
+        ]
+        primary = self.settings.sentiment_provider
+        if primary not in chain:
+            chain.insert(0, primary)
+        result: list[str] = []
+        for name in chain:
+            if name in result:
+                continue
+            if name in {"manual", "none"}:
+                continue
+            provider = self.providers.get(name)
+            if provider is not None and provider.ready():
+                result.append(name)
+        return result
+
+    async def _classify_raw(self, state: dict[str, Any]) -> tuple[RawSentiment | None, str | None]:
+        session = self._session
+        if session is None:
+            await self.start()
+            session = self._session
+        assert session is not None
+        for name in self._chain():
+            if self._breaker_open(name):
+                logger.info("Провайдер тональности %s на паузе (предохранитель)", name)
+                continue
+            provider = self.providers[name]
+            attempts = provider.retries() + 1
+            for attempt in range(attempts):
+                try:
+                    raw = await provider.classify(state, session)
+                    self._breaker_success(name)
+                    return raw, name
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self._breaker_fail(name)
+                    if attempt + 1 < attempts:
+                        await asyncio.sleep(min(2 * (attempt + 1), 10))
+                    else:
+                        logger.warning("Провайдер тональности %s недоступен: %s", name, exc)
+        return None, None
+
+    def _provider_model(self, provider: str) -> str:
+        node = self.providers.get(provider)
+        return node.model if node is not None else ""
+
+    async def classify(
+        self, item: NewsItem, matched: list[str] | None = None, *, force: bool = False
+    ) -> dict[str, Any]:
+        matched = matched if matched is not None else item.matched
+        key = f"{item.source_id}:{item.uid}"
+        lock = self._locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            existing = await self.storage.sentiment_for(item.source_id, item.uid)
+            if existing and existing.get("sentiment_source") == "manual":
+                return existing
+            if (
+                existing
+                and not force
+                and existing.get("sentiment_source")
+            ):
+                # Уже классифицировано (в т.ч. unknown) — не тратим повторный запрос.
+                return existing
+
+            state = build_state(item, matched, self.settings)
+            raw, used = await self._classify_raw(state)
+            now = iso(utcnow())
+            if raw is None:
+                provider = self.settings.sentiment_provider
+                fields: dict[str, Any] = {
+                    "sentiment": "unknown",
+                    "sentiment_p_positive": None,
+                    "sentiment_p_neutral": None,
+                    "sentiment_p_negative": None,
+                    "sentiment_confidence": None,
+                    "sentiment_relevant_p": None,
+                    "sentiment_source": provider,
+                    "sentiment_provider": provider,
+                    "sentiment_model": self._provider_model(provider),
+                    "sentiment_prompt_version": self.settings.sentiment_prompt_version,
+                    "sentiment_raw": json.dumps(
+                        {"error": "все провайдеры недоступны"}, ensure_ascii=False
+                    ),
+                    "sentiment_cost_rub": None,
+                    "sentiment_at": now,
+                    "sentiment_needs_review": 0,
+                }
+            else:
+                decision = decide_sentiment(raw, self.settings)
+                probabilities = decision["probabilities"]
+                provider = used or self.settings.sentiment_provider
+                fields = {
+                    "sentiment": decision["sentiment"],
+                    "sentiment_p_positive": probabilities.get("positive"),
+                    "sentiment_p_neutral": probabilities.get("neutral"),
+                    "sentiment_p_negative": probabilities.get("negative"),
+                    "sentiment_confidence": decision["confidence"],
+                    "sentiment_relevant_p": decision["relevant"],
+                    "sentiment_source": provider,
+                    "sentiment_provider": provider,
+                    "sentiment_model": self._provider_model(provider),
+                    "sentiment_prompt_version": self.settings.sentiment_prompt_version,
+                    "sentiment_raw": raw.raw,
+                    "sentiment_cost_rub": raw.cost_rub,
+                    "sentiment_at": now,
+                    "sentiment_needs_review": 1 if decision["needs_review"] else 0,
+                }
+            await self.storage.update_sentiment(item.source_id, item.uid, fields)
+            return fields
+
+    async def process_pending(self, limit: int = 50) -> int:
+        if not self.enabled:
+            return 0
+        rows = await self.storage.sentiment_pending(limit)
+        processed = 0
+        for row in rows:
+            try:
+                await self.classify(_row_to_item(row), row.get("matched"))
+                processed += 1
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # pragma: no cover
+                logger.exception("Ошибка тональности для %s:%s", row["source_id"], row["uid"])
+        return processed
+
+    async def pending_loop(self, interval: float = 60.0, limit: int = 50) -> None:
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                await self.process_pending(limit)
+            except asyncio.CancelledError:  # pragma: no cover
+                raise
+            except Exception:  # pragma: no cover
+                logger.exception("Ошибка фоновой обработки тональности")
+
+
+# ---------------------------------------------------------------------------
+# CLI
+
+
+async def _run_reclassify(args: argparse.Namespace) -> int:
+    try:
+        settings = load_settings(require_token=False)
+    except ConfigError as exc:
+        print(f"Ошибка конфигурации: {exc}", file=sys.stderr)
+        return 2
+    provider = (args.provider or settings.sentiment_provider).strip().lower()
+    if provider not in PROVIDER_CLASSES:
+        print("Провайдер должен быть одним из: jev, llm, rule", file=sys.stderr)
+        return 2
+    settings = settings.model_copy(update={"sentiment_enabled": True, "sentiment_provider": provider})
+    try:
+        since = parse_since(args.since)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    since_dt = since or datetime(1970, 1, 1, tzinfo=timezone.utc)
+    storage = Storage(settings.database_file)
+    await storage.connect()
+    service = SentimentService(settings, storage)
+    node = service.providers.get(provider)
+    if node is None or not node.ready():
+        print(
+            f"Провайдер {provider} не настроен: проверьте ключи/URL в .env "
+            "(для rule настройки не нужны)",
+            file=sys.stderr,
+        )
+        await storage.close()
+        return 2
+    await service.start()
+    try:
+        model = service._provider_model(provider)
+        rows = await storage.sentiment_candidates(
+            since_dt,
+            provider=provider,
+            model=model,
+            prompt_version=settings.sentiment_prompt_version,
+            force=args.force,
+            limit=args.limit,
+        )
+        counts: dict[str, int] = {}
+        for row in rows:
+            item = _row_to_item(row)
+            result = await service.classify(item, row.get("matched"), force=True)
+            label = str(result.get("sentiment") or "unknown")
+            counts[label] = counts.get(label, 0) + 1
+        print(f"Обработано: {len(rows)}; провайдер: {provider}; модель: {model}")
+        print("Итог: " + ", ".join(f"{key}={value}" for key, value in sorted(counts.items())))
+    finally:
+        await service.close()
+        await storage.close()
+    return 0
+
+
+def _confusion_matrix(pairs: list[tuple[str, str]]) -> dict[str, dict[str, int]]:
+    matrix: dict[str, dict[str, int]] = {}
+    for true, predicted in pairs:
+        matrix.setdefault(true, {})
+        matrix[true][predicted] = matrix[true].get(predicted, 0) + 1
+    return matrix
+
+
+def _metrics(pairs: list[tuple[str, str]]) -> dict[str, Any]:
+    classes = sorted({true for true, _ in pairs} | {pred for _, pred in pairs})
+    total = len(pairs)
+    correct = sum(1 for true, pred in pairs if true == pred)
+    per_class: dict[str, dict[str, float | int]] = {}
+    for cls in classes:
+        tp = sum(1 for true, pred in pairs if true == cls and pred == cls)
+        fp = sum(1 for true, pred in pairs if true != cls and pred == cls)
+        fn = sum(1 for true, pred in pairs if true == cls and pred != cls)
+        precision = tp / (tp + fp) if tp + fp else 0.0
+        recall = tp / (tp + fn) if tp + fn else 0.0
+        f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+        per_class[cls] = {
+            "precision": round(precision, 3),
+            "recall": round(recall, 3),
+            "f1": round(f1, 3),
+            "support": sum(1 for true, _ in pairs if true == cls),
+        }
+    macro_f1 = sum(float(v["f1"]) for v in per_class.values()) / len(per_class) if per_class else 0.0
+    return {
+        "total": total,
+        "accuracy": round(correct / total, 4) if total else 0.0,
+        "macro_f1": round(macro_f1, 4),
+        "per_class": per_class,
+        "confusion": _confusion_matrix(pairs),
+    }
+
+
+def _read_labels(path: str) -> list[tuple[str, str]]:
+    source = Path(path)
+    text = source.read_text(encoding="utf-8-sig")
+    rows: list[tuple[str, str]] = []
+    if source.suffix.lower() in {".json", ".jsonl"}:
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                data = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            uid = str(data.get("uid") or "").strip()
+            label = str(data.get("label") or data.get("sentiment") or "").strip().lower()
+            if uid and label:
+                rows.append((uid, label))
+        return rows
+    reader = csv.DictReader(text.splitlines(), delimiter=";")
+    if reader.fieldnames and len(reader.fieldnames) == 1:
+        reader = csv.DictReader(text.splitlines(), delimiter=",")
+    for data in reader:
+        uid = str(data.get("uid") or "").strip()
+        label = str(data.get("label") or data.get("sentiment") or "").strip().lower()
+        if uid and label:
+            rows.append((uid, label))
+    return rows
+
+
+async def _run_evaluate(args: argparse.Namespace) -> int:
+    try:
+        settings = load_settings(require_token=False)
+    except ConfigError as exc:
+        print(f"Ошибка конфигурации: {exc}", file=sys.stderr)
+        return 2
+    labels = _read_labels(args.evaluate)
+    if not labels:
+        print("Не найдено пар uid,label в файле", file=sys.stderr)
+        return 2
+    storage = Storage(settings.database_file)
+    await storage.connect()
+    pairs: list[tuple[str, str]] = []
+    missing = 0
+    try:
+        for uid, truth in labels:
+            cursor = await storage.db.execute(
+                "SELECT sentiment FROM posts WHERE uid = ? AND is_match = 1 "
+                "ORDER BY (CASE WHEN sentiment_source = 'manual' THEN 0 ELSE 1 END), id LIMIT 1",
+                (uid,),
+            )
+            row = await cursor.fetchone()
+            if row is None or not row["sentiment"]:
+                missing += 1
+                continue
+            pairs.append((truth, str(row["sentiment"])))
+    finally:
+        await storage.close()
+    metrics = _metrics(pairs)
+    print(f"Оценено: {len(pairs)}; без метки/пропущено: {missing}")
+    print(f"Accuracy: {metrics['accuracy']}; macro F1: {metrics['macro_f1']}")
+    for cls, values in metrics["per_class"].items():
+        print(
+            f"  {cls}: precision={values['precision']} recall={values['recall']} "
+            f"f1={values['f1']} support={values['support']}"
+        )
+    print("Матрица ошибок (true → predicted):")
+    for true, cells in metrics["confusion"].items():
+        print(f"  {true}: " + ", ".join(f"{pred}={count}" for pred, count in sorted(cells.items())))
+    if args.json_output:
+        Path(args.json_output).write_text(
+            json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Тональность упоминаний")
+    parser.add_argument("--reclassify", action="store_true", help="переклассифицировать посты")
+    parser.add_argument("--since", default="30d", help="период для --reclassify (30d, 24h, дата, all)")
+    parser.add_argument("--provider", help="jev | llm | rule (перекрывает настройку)")
+    parser.add_argument("--force", action="store_true", help="обработать даже уже обработанные тем же провайдером")
+    parser.add_argument("--limit", type=int, help="максимум постов за запуск")
+    parser.add_argument("--evaluate", help="CSV/JSONL с uid,label для оценки качества")
+    parser.add_argument("--json-output", help="сохранить метрики оценки в JSON")
+    args = parser.parse_args(argv)
+    if args.reclassify:
+        return asyncio.run(_run_reclassify(args))
+    if args.evaluate:
+        return asyncio.run(_run_evaluate(args))
+    parser.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

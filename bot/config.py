@@ -24,7 +24,7 @@ from pydantic import (
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-SourceType = Literal["rss", "google_news", "dzen", "telegram", "telegram_web"]
+SourceType = Literal["rss", "google_news", "dzen", "telegram", "telegram_web", "forum", "pulse"]
 
 SUPPORTED_PROXY_SCHEMES = {"http", "https", "socks4", "socks5", "socks5h"}
 
@@ -157,6 +157,14 @@ class SourceConfig(BaseModel):
     username: str | None = None
     chat_id: str | None = None
 
+    # forum: CSS-селекторы для HTML-страниц (если url отдаёт RSS, не нужны)
+    item_selector: str = ""
+    title_selector: str = ""
+    text_selector: str = ""
+    author_selector: str = ""
+    link_selector: str = ""
+    date_selector: str = ""
+
     interval_sec: int | None = None
     max_items: int = 30
     window_days: int = 7
@@ -211,6 +219,13 @@ class SourceConfig(BaseModel):
             raise ValueError(
                 f"для источника {self.id!r} типа telegram нужен chat_id или username"
             )
+        if self.type == "forum" and not self.url:
+            raise ValueError(f"для источника {self.id!r} типа forum нужен url")
+        if self.type == "pulse" and not (self.query or self.username):
+            raise ValueError(
+                f"для источника {self.id!r} типа pulse нужен query (тикер) "
+                "или username (ник профиля)"
+            )
         return self
 
     def chat_identifiers(self) -> set[str]:
@@ -250,6 +265,39 @@ class AppSettings(BaseModel):
     allowed_user_ids: list[int] = Field(default_factory=list)
     mentions_log_path: str = "data/mentions.jsonl"
     mentions_csv_path: str = "data/mentions.csv"
+
+    # Веб-кабинет (запускается отдельным процессом python -m bot.web).
+    web_enabled: bool = True
+    web_host: str = "0.0.0.0"
+    web_port: int = 8080
+    web_secret_key: str = ""
+    web_users: str = ""
+    web_readonly: bool = True
+
+    # Тональность (опциональный слой, по умолчанию выключен).
+    sentiment_enabled: bool = False
+    sentiment_mode: Literal["off", "shadow", "active"] = "shadow"
+    sentiment_provider: Literal["jev", "llm", "rule", "manual", "none"] = "jev"
+    sentiment_fallback_chain: str = "jev,llm,rule,manual"
+    jev_base_url: str = "https://api.aitunnel.ru/v1/decisions"
+    jev_api_key: str = ""
+    jev_model: str = "jev-1.14"
+    jev_timeout_sec: int = 15
+    jev_max_retries: int = 2
+    llm_base_url: str = ""
+    llm_api_key: str = ""
+    llm_model: str = ""
+    llm_temperature: float = 0.0
+    llm_timeout_sec: int = 30
+    llm_max_retries: int = 2
+    sentiment_min_relevance: float = 0.6
+    sentiment_neg_threshold: float = 0.7
+    sentiment_pos_threshold: float = 0.7
+    sentiment_review_zone: float = 0.6
+    sentiment_breaker_fails: int = 5
+    sentiment_breaker_pause_sec: int = 600
+    sentiment_max_chars: int = 1200
+    sentiment_prompt_version: str = "v1"
 
     keywords: KeywordSettings = Field(default_factory=KeywordSettings)
     telegram: TelegramSettings = Field(default_factory=TelegramSettings)
@@ -370,6 +418,57 @@ def _apply_env_overrides(raw: dict[str, Any]) -> dict[str, Any]:
         raw["mentions_log_path"] = env["MENTIONS_LOG_PATH"]
     if env.get("MENTIONS_CSV_PATH"):
         raw["mentions_csv_path"] = env["MENTIONS_CSV_PATH"]
+    if env.get("WEB_ENABLED") is not None:
+        raw["web_enabled"] = _as_bool(env.get("WEB_ENABLED"), True)
+    if env.get("WEB_HOST"):
+        raw["web_host"] = env["WEB_HOST"]
+    if env.get("WEB_PORT"):
+        try:
+            raw["web_port"] = int(env["WEB_PORT"])
+        except ValueError as exc:
+            raise ConfigError(f"WEB_PORT должен быть числом: {env['WEB_PORT']!r}") from exc
+    if env.get("WEB_SECRET_KEY") is not None:
+        raw["web_secret_key"] = env["WEB_SECRET_KEY"]
+    if env.get("WEB_USERS") is not None:
+        raw["web_users"] = env["WEB_USERS"]
+    if env.get("WEB_READONLY") is not None:
+        raw["web_readonly"] = _as_bool(env.get("WEB_READONLY"), True)
+
+    if env.get("SENTIMENT_ENABLED") is not None:
+        raw["sentiment_enabled"] = _as_bool(env.get("SENTIMENT_ENABLED"), False)
+    for env_name, field_name in (
+        ("SENTIMENT_MODE", "sentiment_mode"),
+        ("SENTIMENT_PROVIDER", "sentiment_provider"),
+        ("SENTIMENT_FALLBACK_CHAIN", "sentiment_fallback_chain"),
+        ("JEV_BASE_URL", "jev_base_url"),
+        ("JEV_API_KEY", "jev_api_key"),
+        ("JEV_MODEL", "jev_model"),
+        ("LLM_BASE_URL", "llm_base_url"),
+        ("LLM_API_KEY", "llm_api_key"),
+        ("LLM_MODEL", "llm_model"),
+        ("SENTIMENT_PROMPT_VERSION", "sentiment_prompt_version"),
+    ):
+        if env.get(env_name) is not None:
+            raw[field_name] = env[env_name]
+    for env_name, field_name, cast in (
+        ("JEV_TIMEOUT_SEC", "jev_timeout_sec", int),
+        ("JEV_MAX_RETRIES", "jev_max_retries", int),
+        ("LLM_TEMPERATURE", "llm_temperature", float),
+        ("LLM_TIMEOUT_SEC", "llm_timeout_sec", int),
+        ("LLM_MAX_RETRIES", "llm_max_retries", int),
+        ("SENTIMENT_MIN_RELEVANCE", "sentiment_min_relevance", float),
+        ("SENTIMENT_NEG_THRESHOLD", "sentiment_neg_threshold", float),
+        ("SENTIMENT_POS_THRESHOLD", "sentiment_pos_threshold", float),
+        ("SENTIMENT_REVIEW_ZONE", "sentiment_review_zone", float),
+        ("SENTIMENT_BREAKER_FAILS", "sentiment_breaker_fails", int),
+        ("SENTIMENT_BREAKER_PAUSE_SEC", "sentiment_breaker_pause_sec", int),
+        ("SENTIMENT_MAX_CHARS", "sentiment_max_chars", int),
+    ):
+        if env.get(env_name) is not None:
+            try:
+                raw[field_name] = cast(env[env_name])
+            except ValueError as exc:
+                raise ConfigError(f"{env_name} имеет неверное значение: {env[env_name]!r}") from exc
     raw["telegram"] = telegram
     raw["keywords"] = keywords
     return raw
