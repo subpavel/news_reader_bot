@@ -528,18 +528,16 @@ class SentimentService:
     # --- цепочка -------------------------------------------------------
 
     def _chain(self) -> list[str]:
-        chain = [
-            part.strip()
-            for part in self.settings.sentiment_fallback_chain.split(",")
-            if part.strip()
-        ]
         primary = self.settings.sentiment_provider
-        if primary not in chain:
-            chain.insert(0, primary)
+        chain: list[str] = []
+        if primary not in {"manual", "none"}:
+            chain.append(primary)
+        for part in self.settings.sentiment_fallback_chain.split(","):
+            name = part.strip()
+            if name and name not in chain:
+                chain.append(name)
         result: list[str] = []
         for name in chain:
-            if name in result:
-                continue
             if name in {"manual", "none"}:
                 continue
             provider = self.providers.get(name)
