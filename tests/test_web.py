@@ -483,6 +483,26 @@ async def test_per_user_sentiment_settings_ui(
                     "max_chars": "900",
                     "breaker_fails": "3",
                     "breaker_pause_sec": "120",
+                    "jev_base_url": "https://example.test/v1/decisions",
+                    "jev_api_key": "secret-jev",
+                    "jev_model": "jev-test",
+                    "jev_timeout_sec": "12",
+                    "jev_max_retries": "1",
+                    "llm_base_url": "https://llm.test/v1",
+                    "llm_api_key": "secret-llm",
+                    "llm_model": "llm-test",
+                    "llm_temperature": "0.2",
+                    "llm_timeout_sec": "20",
+                    "llm_max_retries": "0",
+                    "hf_model": "local/test",
+                    "hf_cache_dir": "models/test",
+                    "hf_device": "cpu",
+                    "hf_max_length": "256",
+                    "hf_timeout_sec": "30",
+                    "hf_local_files_only": "1",
+                    "hf_token": "hf-secret",
+                    "rule_positive_words": "хорош\\w*",
+                    "rule_negative_words": "плох\\w*",
                 },
                 follow_redirects=True,
             )
@@ -498,6 +518,13 @@ async def test_per_user_sentiment_settings_ui(
             effective = await user_effective_settings(settings, storage, admin_id)
             assert effective.sentiment_provider == "rule"
             assert effective.sentiment_mode == "shadow"
+            assert json.loads(raw["jev_model"]) == "jev-test"
+            assert json.loads(raw["jev_api_key"]) == "secret-jev"
+            assert json.loads(raw["llm_temperature"]) == 0.2
+            assert json.loads(raw["hf_model"]) == "local/test"
+            assert json.loads(raw["hf_local_files_only"]) is True
+            assert json.loads(raw["hf_token"]) == "hf-secret"
+            assert json.loads(raw["rule_positive_words"]) == "хорош\\w*"
             # у другого пользователя своих настроек нет — действуют значения .env
             other_id = await storage.create_web_account(
                 "other", hash_password("password123")

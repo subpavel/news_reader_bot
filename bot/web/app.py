@@ -367,7 +367,7 @@ def create_app(settings: AppSettings | None = None, *, storage: Storage | None =
                 "sources": sources,
                 "user_id": user_id,
                 "sentiment": effective,
-                "provider_status": provider_availability(settings),
+                "provider_status": provider_availability(effective),
                 "sentiment_overrides": {
                     key for key in SENTIMENT_OVERRIDE_KEYS if key in overrides
                 },
@@ -451,6 +451,31 @@ def create_app(settings: AppSettings | None = None, *, storage: Storage | None =
                 raise ValueError("BREAKER_FAILS должен быть от 1 до 100")
             if not 0 <= breaker_pause <= 86400:
                 raise ValueError("BREAKER_PAUSE_SEC должен быть от 0 до 86400")
+            jev_timeout = int(str(form.get("jev_timeout_sec") or "15"))
+            jev_retries = int(str(form.get("jev_max_retries") or "2"))
+            llm_temperature = float(str(form.get("llm_temperature") or "0"))
+            llm_timeout = int(str(form.get("llm_timeout_sec") or "30"))
+            llm_retries = int(str(form.get("llm_max_retries") or "2"))
+            hf_max_length = int(str(form.get("hf_max_length") or "512"))
+            hf_timeout = int(str(form.get("hf_timeout_sec") or "60"))
+            if not 1 <= jev_timeout <= 300:
+                raise ValueError("JEV_TIMEOUT_SEC должен быть от 1 до 300")
+            if not 0 <= jev_retries <= 10:
+                raise ValueError("JEV_MAX_RETRIES должен быть от 0 до 10")
+            if not 0.0 <= llm_temperature <= 2.0:
+                raise ValueError("LLM_TEMPERATURE должен быть от 0 до 2")
+            if not 1 <= llm_timeout <= 300:
+                raise ValueError("LLM_TIMEOUT_SEC должен быть от 1 до 300")
+            if not 0 <= llm_retries <= 10:
+                raise ValueError("LLM_MAX_RETRIES должен быть от 0 до 10")
+            if not 64 <= hf_max_length <= 2048:
+                raise ValueError("HF_MAX_LENGTH должен быть от 64 до 2048")
+            if not 1 <= hf_timeout <= 300:
+                raise ValueError("HF_TIMEOUT_SEC должен быть от 1 до 300")
+            rule_positive_words = str(form.get("rule_positive_words") or "")
+            rule_negative_words = str(form.get("rule_negative_words") or "")
+            re.compile(rule_positive_words or r"(?!)")
+            re.compile(rule_negative_words or r"(?!)")
             overrides = {
                 "sentiment_enabled": bool(form.get("enabled")),
                 "sentiment_mode": mode,
@@ -463,30 +488,84 @@ def create_app(settings: AppSettings | None = None, *, storage: Storage | None =
                 "sentiment_max_chars": max_chars,
                 "sentiment_breaker_fails": breaker_fails,
                 "sentiment_breaker_pause_sec": breaker_pause,
+                "jev_base_url": str(form.get("jev_base_url") or "").strip(),
+                "jev_api_key": str(form.get("jev_api_key") or "").strip(),
+                "jev_model": str(form.get("jev_model") or "").strip(),
+                "jev_timeout_sec": jev_timeout,
+                "jev_max_retries": jev_retries,
+                "llm_base_url": str(form.get("llm_base_url") or "").strip(),
+                "llm_api_key": str(form.get("llm_api_key") or "").strip(),
+                "llm_model": str(form.get("llm_model") or "").strip(),
+                "llm_temperature": llm_temperature,
+                "llm_timeout_sec": llm_timeout,
+                "llm_max_retries": llm_retries,
+                "hf_model": str(form.get("hf_model") or "").strip(),
+                "hf_cache_dir": str(form.get("hf_cache_dir") or "").strip(),
+                "hf_device": str(form.get("hf_device") or "cpu").strip(),
+                "hf_max_length": hf_max_length,
+                "hf_timeout_sec": hf_timeout,
+                "hf_local_files_only": bool(form.get("hf_local_files_only")),
+                "hf_token": str(form.get("hf_token") or "").strip(),
+                "rule_positive_words": rule_positive_words,
+                "rule_negative_words": rule_negative_words,
             }
-            AppSettings.model_validate({**settings.model_dump(), **overrides})
+            validated = AppSettings.model_validate(
+                {**settings.model_dump(), **overrides}
+            )
         except Exception as exc:
             return _settings_redirect(err=f"Ошибка настроек тональности: {str(exc)[:300]}")
         storage = request.app.state.storage
         old = await user_effective_settings(settings, storage, user_id)
+        # Храним только отличия от .env: секреты из .env не копируются в БД,
+        # а последующие изменения .env действуют на незатронутые поля.
+        to_store = {
+            key: value
+            for key, value in overrides.items()
+            if value != getattr(settings, key)
+        }
         await storage.set_user_settings(
             user_id,
             {
                 key: json.dumps(value, ensure_ascii=False)
-                for key, value in overrides.items()
+                for key, value in to_store.items()
             },
         )
+        stale = [key for key in overrides if key not in to_store]
+        if stale:
+            await storage.delete_user_settings(user_id, stale)
         msg = "Настройки тональности сохранены."
+        classification_fields = (
+            "sentiment_provider",
+            "sentiment_fallback_chain",
+            "sentiment_min_relevance",
+            "sentiment_neg_threshold",
+            "sentiment_pos_threshold",
+            "sentiment_review_zone",
+            "sentiment_max_chars",
+            "jev_base_url",
+            "jev_api_key",
+            "jev_model",
+            "jev_timeout_sec",
+            "jev_max_retries",
+            "llm_base_url",
+            "llm_api_key",
+            "llm_model",
+            "llm_temperature",
+            "llm_timeout_sec",
+            "llm_max_retries",
+            "hf_model",
+            "hf_cache_dir",
+            "hf_device",
+            "hf_max_length",
+            "hf_timeout_sec",
+            "hf_local_files_only",
+            "hf_token",
+            "rule_positive_words",
+            "rule_negative_words",
+        )
         classification_changed = any(
-            (
-                old.sentiment_provider != provider,
-                old.sentiment_fallback_chain != ",".join(chain),
-                old.sentiment_min_relevance != min_relevance,
-                old.sentiment_neg_threshold != neg_threshold,
-                old.sentiment_pos_threshold != pos_threshold,
-                old.sentiment_review_zone != review_zone,
-                old.sentiment_max_chars != max_chars,
-            )
+            getattr(old, field) != getattr(validated, field)
+            for field in classification_fields
         )
         if (
             classification_changed
@@ -513,8 +592,13 @@ def create_app(settings: AppSettings | None = None, *, storage: Storage | None =
         await request.app.state.storage.delete_user_settings(
             user_id, list(SENTIMENT_OVERRIDE_KEYS)
         )
+        cleared = await request.app.state.storage.reset_sentiment_for_user(user_id)
         return _settings_redirect(
-            msg="Настройки тональности сброшены к значениям по умолчанию из .env."
+            msg=(
+                "Настройки тональности сброшены к значениям по умолчанию из .env."
+                f" Автоматические метки сброшены ({cleared}); они будут пересчитаны"
+                " фоновой задачей, если тональность включена в .env."
+            )
         )
 
     @app.post("/settings/keywords/add", response_class=HTMLResponse)

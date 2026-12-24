@@ -173,13 +173,96 @@
         </label>
       </div>
     </details>
+    <h3>Параметры моделей</h3>
+    <p class="muted">Все параметры каждой модели — текстовыми полями. Значения ниже уже учитывают ваши личные настройки; значения по умолчанию берутся из <code>.env</code>, пока вы их не переопределили.</p>
+    <details>
+      <summary>FinRuBERT (локальная модель)</summary>
+      <div class="filter-grid">
+        <label>Модель HF (HF_MODEL)
+          <input type="text" name="hf_model" value="{{ sentiment.hf_model }}" placeholder="apkonsta/finrubert">
+        </label>
+        <label>Каталог кэша (HF_CACHE_DIR)
+          <input type="text" name="hf_cache_dir" value="{{ sentiment.hf_cache_dir }}" placeholder="data/huggingface">
+        </label>
+        <label>Устройство (HF_DEVICE)
+          <input type="text" name="hf_device" value="{{ sentiment.hf_device }}" placeholder="cpu">
+        </label>
+        <label>Максимум токенов (HF_MAX_LENGTH)
+          <input type="number" name="hf_max_length" min="64" max="2048" step="64" value="{{ sentiment.hf_max_length }}">
+        </label>
+        <label>Таймаут, сек (HF_TIMEOUT_SEC)
+          <input type="number" name="hf_timeout_sec" min="1" max="300" step="1" value="{{ sentiment.hf_timeout_sec }}">
+        </label>
+        <label>HF_TOKEN
+          <input type="password" name="hf_token" value="{{ sentiment.hf_token }}" autocomplete="off">
+        </label>
+        <label class="checkline">
+          <input type="checkbox" name="hf_local_files_only" value="1" {% if sentiment.hf_local_files_only %}checked{% endif %}>
+          только локальные файлы (HF_LOCAL_FILES_ONLY)
+        </label>
+      </div>
+    </details>
+    <details>
+      <summary>Jev (AITUNNEL)</summary>
+      <div class="filter-grid">
+        <label>URL API (JEV_BASE_URL)
+          <input type="text" name="jev_base_url" value="{{ sentiment.jev_base_url }}">
+        </label>
+        <label>API-ключ (JEV_API_KEY)
+          <input type="password" name="jev_api_key" value="{{ sentiment.jev_api_key }}" autocomplete="off">
+        </label>
+        <label>Модель (JEV_MODEL)
+          <input type="text" name="jev_model" value="{{ sentiment.jev_model }}">
+        </label>
+        <label>Таймаут, сек (JEV_TIMEOUT_SEC)
+          <input type="number" name="jev_timeout_sec" min="1" max="300" step="1" value="{{ sentiment.jev_timeout_sec }}">
+        </label>
+        <label>Повторов (JEV_MAX_RETRIES)
+          <input type="number" name="jev_max_retries" min="0" max="10" step="1" value="{{ sentiment.jev_max_retries }}">
+        </label>
+      </div>
+    </details>
+    <details>
+      <summary>LLM (OpenAI-совместимый)</summary>
+      <div class="filter-grid">
+        <label>URL API (LLM_BASE_URL)
+          <input type="text" name="llm_base_url" value="{{ sentiment.llm_base_url }}">
+        </label>
+        <label>API-ключ (LLM_API_KEY)
+          <input type="password" name="llm_api_key" value="{{ sentiment.llm_api_key }}" autocomplete="off">
+        </label>
+        <label>Модель (LLM_MODEL)
+          <input type="text" name="llm_model" value="{{ sentiment.llm_model }}">
+        </label>
+        <label>Температура (LLM_TEMPERATURE)
+          <input type="number" name="llm_temperature" min="0" max="2" step="0.1" value="{{ sentiment.llm_temperature }}">
+        </label>
+        <label>Таймаут, сек (LLM_TIMEOUT_SEC)
+          <input type="number" name="llm_timeout_sec" min="1" max="300" step="1" value="{{ sentiment.llm_timeout_sec }}">
+        </label>
+        <label>Повторов (LLM_MAX_RETRIES)
+          <input type="number" name="llm_max_retries" min="0" max="10" step="1" value="{{ sentiment.llm_max_retries }}">
+        </label>
+      </div>
+    </details>
+    <details>
+      <summary>Rule (словарные шаблоны)</summary>
+      <label>Позитивные шаблоны — регулярное выражение (RULE_POSITIVE_WORDS)
+        <textarea name="rule_positive_words" rows="4">{{ sentiment.rule_positive_words }}</textarea>
+      </label>
+      <label>Негативные шаблоны — регулярное выражение (RULE_NEGATIVE_WORDS)
+        <textarea name="rule_negative_words" rows="4">{{ sentiment.rule_negative_words }}</textarea>
+      </label>
+      <p class="muted">Пустой шаблон отключает соответствующий набор маркеров. Для manual и none параметров модели нет.</p>
+    </details>
     <label class="checkline">
       <input type="checkbox" name="reclassify" value="1" checked>
       переклассифицировать мои упоминания при изменении модели или порогов
     </label>
     <p class="muted">
       Доступность: {% for name, info in provider_status.items() %}{{ name }} — {{ "да" if info.ready else info.reason }}{% if not loop.last %}; {% endif %}{% endfor %}.
-      Ключи Jev/LLM и параметры локальной модели задаются в <code>.env</code>.
+      Ключи, URL, названия моделей и остальные параметры можно переопределить в полях выше; значения по умолчанию — в <code>.env</code>.
+      API-ключи и токены при личном переопределении хранятся в БД в открытом виде — используйте только в доверенной среде.
       После смены настроек метки пересчитываются фоновой задачей в течение минуты; ручные метки не сбрасываются.
     </p>
     <div class="filter-actions">

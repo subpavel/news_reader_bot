@@ -392,6 +392,18 @@ class LlmProvider(BaseProvider):
 class RuleProvider(BaseProvider):
     name = "rule"
 
+    def __init__(self, settings: AppSettings) -> None:
+        super().__init__(settings)
+        try:
+            visible = settings.rule_positive_words.strip() or r"(?!)"
+            negative = settings.rule_negative_words.strip() or r"(?!)"
+            self._positive = re.compile(visible, re.IGNORECASE)
+            self._negative = re.compile(negative, re.IGNORECASE)
+        except re.error as exc:
+            raise SentimentProviderError(
+                f"Rule: некорректное регулярное выражение: {exc}"
+            ) from exc
+
     @property
     def model(self) -> str:
         return "rule-v1"
@@ -403,8 +415,8 @@ class RuleProvider(BaseProvider):
         text = " ".join(
             str(state.get(key) or "") for key in ("title", "text")
         )
-        positive = bool(POSITIVE_WORDS.search(text))
-        negative = bool(NEGATIVE_WORDS.search(text))
+        positive = bool(self._positive.search(text))
+        negative = bool(self._negative.search(text))
         if negative and not positive:
             probabilities = {"positive": 0.1, "neutral": 0.2, "negative": 0.7}
             confidence = 0.7
@@ -611,6 +623,30 @@ SENTIMENT_OVERRIDE_KEYS = (
     "sentiment_max_chars",
     "sentiment_breaker_fails",
     "sentiment_breaker_pause_sec",
+    # Параметры Jev (AITUNNEL).
+    "jev_base_url",
+    "jev_api_key",
+    "jev_model",
+    "jev_timeout_sec",
+    "jev_max_retries",
+    # Параметры OpenAI-совместимого LLM.
+    "llm_base_url",
+    "llm_api_key",
+    "llm_model",
+    "llm_temperature",
+    "llm_timeout_sec",
+    "llm_max_retries",
+    # Параметры локальной FinRuBERT.
+    "hf_model",
+    "hf_cache_dir",
+    "hf_device",
+    "hf_max_length",
+    "hf_timeout_sec",
+    "hf_local_files_only",
+    "hf_token",
+    # Параметры словарного rule.
+    "rule_positive_words",
+    "rule_negative_words",
 )
 
 
@@ -643,33 +679,69 @@ async def user_effective_settings(
         return base
 
 
+def _rule_regexes_valid(settings: AppSettings) -> bool:
+    try:
+        re.compile(settings.rule_positive_words or r"(?!)")
+        re.compile(settings.rule_negative_words or r"(?!)")
+        return True
+    except re.error:
+        return False
+
+
+def provider_ready(name: str, settings: AppSettings) -> bool:
+    if name == "finrubert":
+        return bool(
+            settings.hf_model
+            and importlib.util.find_spec("torch") is not None
+            and importlib.util.find_spec("transformers") is not None
+        )
+    if name == "jev":
+        return bool(settings.jev_base_url and settings.jev_api_key)
+    if name == "llm":
+        return bool(settings.llm_base_url and settings.llm_model)
+    if name == "rule":
+        return _rule_regexes_valid(settings)
+    return name in {"manual", "none"}
+
+
 def provider_availability(settings: AppSettings) -> dict[str, dict[str, Any]]:
     """Доступность провайдеров/моделей для выбора в веб-кабинете."""
     ml_installed = (
         importlib.util.find_spec("torch") is not None
         and importlib.util.find_spec("transformers") is not None
     )
-    jev_ready = bool(settings.jev_base_url and settings.jev_api_key)
-    llm_ready = bool(settings.llm_base_url and settings.llm_model)
+    jev_ready = provider_ready("jev", settings)
+    llm_ready = provider_ready("llm", settings)
+    rule_ready = provider_ready("rule", settings)
     return {
         "finrubert": {
             "label": f"FinRuBERT (локальная модель {settings.hf_model})",
-            "ready": bool(settings.hf_model and ml_installed),
+            "ready": provider_ready("finrubert", settings),
             "reason": (
-                "torch/transformers установлены"
+                "HF_MODEL не задан"
+                if not settings.hf_model
+                else "torch/transformers установлены"
                 if ml_installed
                 else "нужны torch/transformers (requirements-ml.txt)"
             ),
         },
         "rule": {
             "label": "Rule (словарная эвристика)",
-            "ready": True,
-            "reason": "работает без внешних сервисов",
+            "ready": rule_ready,
+            "reason": (
+                "работает без внешних сервисов"
+                if rule_ready
+                else "некорректное регулярное выражение в шаблонах"
+            ),
         },
         "jev": {
             "label": f"Jev (AITUNNEL, {settings.jev_model})",
             "ready": jev_ready,
-            "reason": "JEV_API_KEY задан" if jev_ready else "нужен JEV_API_KEY в .env",
+            "reason": (
+                "JEV_BASE_URL и JEV_API_KEY заданы"
+                if jev_ready
+                else "нужны JEV_BASE_URL и JEV_API_KEY"
+            ),
         },
         "llm": {
             "label": f"LLM (OpenAI-совместимый, {settings.llm_model or 'модель не задана'})",
@@ -677,7 +749,7 @@ def provider_availability(settings: AppSettings) -> dict[str, dict[str, Any]]:
             "reason": (
                 "LLM_BASE_URL и LLM_MODEL заданы"
                 if llm_ready
-                else "нужны LLM_BASE_URL и LLM_MODEL в .env"
+                else "нужны LLM_BASE_URL и LLM_MODEL"
             ),
         },
         "manual": {
@@ -706,11 +778,56 @@ class SentimentService:
         self.storage = storage
         self._session = session
         self._own_session = False
-        self.providers: dict[str, BaseProvider] = {
-            name: cls(settings) for name, cls in PROVIDER_CLASSES.items()
-        }
+        self._provider_cache: dict[tuple[Any, ...], BaseProvider] = {}
         self._locks: dict[str, asyncio.Lock] = {}
-        self._breaker: dict[str, dict[str, float]] = {}
+        self._breaker: dict[tuple[Any, ...], dict[str, float]] = {}
+
+    def _provider_key(self, name: str, settings: AppSettings) -> tuple[Any, ...]:
+        if name == "jev":
+            return (
+                name,
+                settings.jev_base_url,
+                settings.jev_api_key,
+                settings.jev_model,
+                settings.jev_timeout_sec,
+                settings.jev_max_retries,
+            )
+        if name == "llm":
+            return (
+                name,
+                settings.llm_base_url,
+                settings.llm_api_key,
+                settings.llm_model,
+                settings.llm_temperature,
+                settings.llm_timeout_sec,
+                settings.llm_max_retries,
+            )
+        if name == "finrubert":
+            return (
+                name,
+                settings.hf_model,
+                settings.hf_cache_dir,
+                settings.hf_device,
+                settings.hf_max_length,
+                settings.hf_timeout_sec,
+                settings.hf_local_files_only,
+                settings.hf_token,
+            )
+        if name == "rule":
+            return (
+                name,
+                settings.rule_positive_words,
+                settings.rule_negative_words,
+            )
+        return (name,)
+
+    def _provider_for(self, name: str, settings: AppSettings) -> BaseProvider:
+        key = self._provider_key(name, settings)
+        provider = self._provider_cache.get(key)
+        if provider is None:
+            provider = PROVIDER_CLASSES[name](settings)
+            self._provider_cache[key] = provider
+        return provider
 
     @property
     def enabled(self) -> bool:
@@ -754,7 +871,7 @@ class SentimentService:
 
     # --- предохранитель ------------------------------------------------
 
-    def _breaker_open(self, provider: str) -> bool:
+    def _breaker_open(self, provider: tuple[Any, ...]) -> bool:
         state = self._breaker.get(provider)
         if not state:
             return False
@@ -763,10 +880,12 @@ class SentimentService:
         self._breaker.pop(provider, None)
         return False
 
-    def _breaker_success(self, provider: str) -> None:
+    def _breaker_success(self, provider: tuple[Any, ...]) -> None:
         self._breaker.pop(provider, None)
 
-    def _breaker_fail(self, provider: str, settings: AppSettings | None = None) -> None:
+    def _breaker_fail(
+        self, provider: tuple[Any, ...], settings: AppSettings | None = None
+    ) -> None:
         current = settings or self.settings
         state = self._breaker.setdefault(provider, {"fails": 0.0, "until": 0.0})
         state["fails"] += 1.0
@@ -795,8 +914,7 @@ class SentimentService:
         for name in chain:
             if name in {"manual", "none"}:
                 continue
-            provider = self.providers.get(name)
-            if provider is not None and provider.ready():
+            if name in PROVIDER_CLASSES and provider_ready(name, current):
                 result.append(name)
         return result
 
@@ -810,29 +928,40 @@ class SentimentService:
             session = self._session
         assert session is not None
         for name in self._chain(current):
-            if self._breaker_open(name):
+            key = self._provider_key(name, current)
+            if self._breaker_open(key):
                 logger.info("Провайдер тональности %s на паузе (предохранитель)", name)
                 continue
-            provider = self.providers[name]
+            try:
+                provider = self._provider_for(name, current)
+            except Exception as exc:
+                self._breaker_fail(key, current)
+                logger.warning("Провайдер тональности %s не инициализирован: %s", name, exc)
+                continue
             attempts = provider.retries() + 1
             for attempt in range(attempts):
                 try:
                     raw = await provider.classify(state, session)
-                    self._breaker_success(name)
+                    self._breaker_success(key)
                     return raw, name
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    self._breaker_fail(name, current)
+                    self._breaker_fail(key, current)
                     if attempt + 1 < attempts:
                         await asyncio.sleep(min(2 * (attempt + 1), 10))
                     else:
                         logger.warning("Провайдер тональности %s недоступен: %s", name, exc)
         return None, None
 
-    def _provider_model(self, provider: str) -> str:
-        node = self.providers.get(provider)
-        return node.model if node is not None else ""
+    def _provider_model(self, provider: str, settings: AppSettings | None = None) -> str:
+        current = settings or self.settings
+        return {
+            "jev": current.jev_model,
+            "llm": current.llm_model,
+            "finrubert": current.hf_model,
+            "rule": "rule-v1",
+        }.get(provider, "")
 
     def _fields_from_existing(self, existing: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -903,7 +1032,7 @@ class SentimentService:
                     "sentiment_relevant_p": None,
                     "sentiment_source": provider,
                     "sentiment_provider": provider,
-                    "sentiment_model": self._provider_model(provider),
+                    "sentiment_model": self._provider_model(provider, effective),
                     "sentiment_prompt_version": effective.sentiment_prompt_version,
                     "sentiment_raw": json.dumps(
                         {"error": "все провайдеры недоступны"}, ensure_ascii=False
@@ -925,7 +1054,7 @@ class SentimentService:
                     "sentiment_relevant_p": decision["relevant"],
                     "sentiment_source": provider,
                     "sentiment_provider": provider,
-                    "sentiment_model": self._provider_model(provider),
+                    "sentiment_model": self._provider_model(provider, effective),
                     "sentiment_prompt_version": effective.sentiment_prompt_version,
                     "sentiment_raw": raw.raw,
                     "sentiment_cost_rub": raw.cost_rub,
@@ -1001,8 +1130,7 @@ async def _run_reclassify(args: argparse.Namespace) -> int:
     await storage.connect()
     service = SentimentService(settings, storage)
     if requested:
-        node = service.providers.get(requested)
-        if node is None or not node.ready():
+        if not provider_ready(requested, settings):
             print(
                 f"Провайдер {requested} не настроен: проверьте ключи/URL в .env "
                 "(для rule настройки не нужны)",
@@ -1028,7 +1156,7 @@ async def _run_reclassify(args: argparse.Namespace) -> int:
             if effective.sentiment_provider in {"none", "manual"}:
                 continue
             provider_name = effective.sentiment_provider
-            model = service._provider_model(provider_name)
+            model = service._provider_model(provider_name, effective)
             prompt_version = effective.sentiment_prompt_version
             if (
                 not args.force

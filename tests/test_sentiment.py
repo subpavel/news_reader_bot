@@ -221,7 +221,7 @@ async def test_breaker_skips_provider_after_failures(workdir: Path) -> None:
         await storage.save_post(1, second, ["АВО"])
         service = SentimentService(settings, storage)
         failing = FailingProvider(settings)
-        service.providers = {"jev": failing}
+        service._provider_cache[service._provider_key("jev", settings)] = failing
         await service.start()
         try:
             result1 = await service.classify(first, ["АВО"], user_id=1)
@@ -270,12 +270,11 @@ async def test_per_user_sentiment_settings(workdir: Path) -> None:
         item = make_item(uid="x", text="АВО раскритиковала решение властей")
         await storage.save_post(1, item, ["АВО"])
         await storage.save_post(2, item, ["АВО"])
-        # у второго пользователя более жёсткий порог негатива
+        # у второго пользователя свой словарный шаблон rule
         await storage.set_user_settings(
             2,
             {
-                "sentiment_neg_threshold": json.dumps(0.95),
-                "sentiment_pos_threshold": json.dumps(0.95),
+                "rule_negative_words": json.dumps("отсутствует"),
             },
         )
         service = SentimentService(settings, storage)
@@ -291,3 +290,22 @@ async def test_per_user_sentiment_settings(workdir: Path) -> None:
             await service.close()
     finally:
         await storage.close()
+
+@pytest.mark.asyncio
+async def test_rule_provider_uses_settings_patterns() -> None:
+    settings = make_settings(
+        rule_positive_words="уникальноположительно",
+        rule_negative_words="уникальноотрицательно",
+    )
+    provider = RuleProvider(settings)
+    positive = await provider.classify(
+        {"title": "АВО уникальноположительно", "text": ""}, None
+    )
+    negative = await provider.classify(
+        {"title": "АВО уникальноотрицательно", "text": ""}, None
+    )
+    assert positive.probabilities["positive"] > 0.5
+    assert negative.probabilities["negative"] > 0.5
+    bad = make_settings(rule_positive_words="[")
+    with pytest.raises(SentimentProviderError):
+        RuleProvider(bad)

@@ -510,6 +510,9 @@ HF_MAX_LENGTH=512
 HF_TIMEOUT_SEC=60
 HF_LOCAL_FILES_ONLY=false
 HF_TOKEN=
+# Словарные шаблоны rule (регулярные выражения); по умолчанию — встроенные.
+RULE_POSITIVE_WORDS=поддерж\w*|одобр\w*|поздрав\w*|поблагодар\w*|призна\w+ заслуг|защит\w*|в поддержку|конструктивн\w+ предложен\w*|высоко оцени\w*
+RULE_NEGATIVE_WORDS=критик\w*|раскритик\w*|обвин\w*|скандал\w*|претенз\w*|провал\w*|мошенн\w*|обман\w*|негативн\w*|возмущ\w*|жалоб\w*|дискредит\w*
 SENTIMENT_MIN_RELEVANCE=0.6
 SENTIMENT_NEG_THRESHOLD=0.7
 SENTIMENT_POS_THRESHOLD=0.7
@@ -526,9 +529,11 @@ SENTIMENT_PROMPT_VERSION=v1
   `is_relevant` типа `noul`, `sentiment` типа `choice`, `importance`; вероятности,
   стоимость из `usage.cost_rub`).
 - `llm` — запасной OpenAI-совместимый `chat/completions` с `response_format:
-  json_object`, `temperature=0`; ожидается JSON с `relevant`, `sentiment`,
-  `confidence`, `probabilities`, `evidence`.
-- `rule` — словарный классификатор без внешнего API.
+  json_object`, `temperature=0` (по умолчанию, можно изменить лично); ожидается
+  JSON с `relevant`, `sentiment`, `confidence`, `probabilities`, `evidence`.
+- `rule` — словарный классификатор без внешнего API; позитивные и негативные
+  шаблоны (регулярные выражения) задаются в `RULE_POSITIVE_WORDS` /
+  `RULE_NEGATIVE_WORDS` или лично в веб-настройках.
 - `finrubert` — **локальная модель** [apkonsta/finrubert](https://huggingface.co/apkonsta/finrubert)
   (Apache-2.0, база `cointegrated/rubert-tiny2`, обучена на русском
   FinancialPhraseBank): классифицирует финансовый текст на positive/neutral/negative.
@@ -585,9 +590,23 @@ SENTIMENT_PROMPT_VERSION=v1
   задачей (ручные метки не затрагиваются);
 - кнопка «Сбросить к значениям `.env`».
 
-Ключи Jev/LLM, путь к модели и устройство FinRuBERT остаются общими в `.env`.
-Классификация теперь выполняется **для каждой копии пользователя отдельно** —
-у двух пользователей один и тот же пост может иметь разные провайдеров и
+В блоке «Параметры моделей» все параметры каждой модели выведены
+текстовыми полями и могут быть переопределены лично:
+
+- **FinRuBERT:** `HF_MODEL`, `HF_CACHE_DIR`, `HF_DEVICE`, `HF_MAX_LENGTH`,
+  `HF_TIMEOUT_SEC`, `HF_LOCAL_FILES_ONLY`, `HF_TOKEN`;
+- **Jev:** `JEV_BASE_URL`, `JEV_API_KEY`, `JEV_MODEL`, `JEV_TIMEOUT_SEC`,
+  `JEV_MAX_RETRIES`;
+- **LLM:** `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_TEMPERATURE`,
+  `LLM_TIMEOUT_SEC`, `LLM_MAX_RETRIES`;
+- **Rule:** `RULE_POSITIVE_WORDS`, `RULE_NEGATIVE_WORDS` (регулярные выражения);
+- **Manual / none:** параметров модели нет.
+
+Значения `.env` — значения по умолчанию. При личном переопределении API-ключи
+и `HF_TOKEN` сохраняются в `user_settings` в открытом виде, поэтому используйте
+кабинет только в доверенной среде (и HTTPS во внешнем контуре). Классификация
+выполняется **для каждой копии пользователя отдельно** — у двух пользователей
+один и тот же пост может иметь разных провайдеров, разные параметры моделей и
 разные метки. В журнале/сводке/экспорте для вошедшего пользователя
 предпочитается его копия поста; если её нет — показывается общая (самая
 ранняя). В Telegram-уведомления тональность не добавляется.
@@ -763,7 +782,7 @@ TELEGRAM_PROXY=socks5://127.0.0.1:1080
 
 ```bash
 pip install -r requirements-dev.txt
-pytest -q                       # 106 тестов
+pytest -q                       # 107 тестов
 python -m bot.check             # источники по умолчанию и слова из файла
 python -m bot.check --user-id 123456789
 python -m bot.check --source dzen --full
@@ -795,7 +814,7 @@ bot/
 ├── timeutil.py        часовые пояса с fallback
 ├── web/               FastAPI-приложение, шаблоны, статика, фильтры/запросы
 └── sources/           rss, telegram_web, telegram_bot, forum, pulse
-tests/                 pytest (106)
+tests/                 pytest (107)
 config/                config.yaml, keywords.txt, sources.example.yaml
 .github/workflows/     pytest + сборка Docker-образа
 run.sh, run.bat        локальный запуск бота/сборщика

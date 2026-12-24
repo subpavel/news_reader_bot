@@ -302,6 +302,15 @@ class AppSettings(BaseModel):
     hf_timeout_sec: int = 60
     hf_local_files_only: bool = False
     hf_token: str = ""
+    # Словарные шаблоны провайдера rule (регулярные выражения).
+    rule_positive_words: str = (
+        r"поддерж\w*|одобр\w*|поздрав\w*|поблагодар\w*|призна\w+ заслуг|"
+        r"защит\w*|в поддержку|конструктивн\w+ предложен\w*|высоко оцени\w*"
+    )
+    rule_negative_words: str = (
+        r"критик\w*|раскритик\w*|обвин\w*|скандал\w*|претенз\w*|провал\w*|"
+        r"мошенн\w*|обман\w*|негативн\w*|возмущ\w*|жалоб\w*|дискредит\w*"
+    )
     sentiment_min_relevance: float = 0.6
     sentiment_neg_threshold: float = 0.7
     sentiment_pos_threshold: float = 0.7
@@ -464,6 +473,8 @@ def _apply_env_overrides(raw: dict[str, Any]) -> dict[str, Any]:
         ("HF_CACHE_DIR", "hf_cache_dir"),
         ("HF_DEVICE", "hf_device"),
         ("HF_TOKEN", "hf_token"),
+        ("RULE_POSITIVE_WORDS", "rule_positive_words"),
+        ("RULE_NEGATIVE_WORDS", "rule_negative_words"),
         ("SENTIMENT_PROMPT_VERSION", "sentiment_prompt_version"),
     ):
         if env.get(env_name) is not None:
