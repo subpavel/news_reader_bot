@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -143,10 +144,10 @@ async def test_service_stores_result_and_respects_manual(workdir: Path) -> None:
         service = SentimentService(settings, storage)
         await service.start()
         try:
-            result = await service.classify(item, ["АВО"])
+            result = await service.classify(item, ["АВО"], user_id=1)
             assert result["sentiment"] == "negative"
             assert result["sentiment_source"] == "rule"
-            stored = await storage.sentiment_for("src", "1")
+            stored = await storage.sentiment_for("src", "1", 1)
             assert stored["sentiment"] == "negative"
             assert stored["sentiment_model"] == "rule-v1"
             assert stored["sentiment_p_negative"] == 0.7
@@ -155,31 +156,28 @@ async def test_service_stores_result_and_respects_manual(workdir: Path) -> None:
             assert await storage.sentiment_pending() == []
 
             # повторный вызов идемпотентен
-            again = await service.classify(item, ["АВО"])
+            again = await service.classify(item, ["АВО"], user_id=1)
             assert again["sentiment_source"] == "rule"
 
-            # копия, сохранённая у другого пользователя позже, получает ту же метку
+            # у второго пользователя своя копия — она классифицируется отдельно
             await storage.touch_user(2)
             await storage.save_post(2, item, ["АВО"])
-            cursor = await storage.db.execute(
-                "SELECT sentiment FROM posts WHERE user_id = 2 AND source_id = 'src' AND uid = '1'"
-            )
-            assert (await cursor.fetchone())["sentiment"] is None
-            await service.classify(item, ["АВО"])
-            cursor = await storage.db.execute(
-                "SELECT sentiment FROM posts WHERE user_id = 2 AND source_id = 'src' AND uid = '1'"
-            )
-            copy = await cursor.fetchone()
+            copy = await storage.sentiment_for("src", "1", 2)
+            assert copy["sentiment"] is None
+            result2 = await service.classify(item, ["АВО"], user_id=2)
+            assert result2["sentiment"] == "negative"
+            copy = await storage.sentiment_for("src", "1", 2)
             assert copy["sentiment"] == "negative"
+            assert await storage.sentiment_pending() == []
 
             # ручная метка имеет приоритет и не перезаписывается
             await storage.update_sentiment(
                 "src", "1", {"sentiment": "positive", "sentiment_source": "manual"}
             )
-            forced = await service.classify(item, ["АВО"], force=True)
+            forced = await service.classify(item, ["АВО"], user_id=1, force=True)
             assert forced["sentiment"] == "positive"
             assert forced["sentiment_source"] == "manual"
-            stored = await storage.sentiment_for("src", "1")
+            stored = await storage.sentiment_for("src", "1", 1)
             assert stored["sentiment_source"] == "manual"
         finally:
             await service.close()
@@ -226,11 +224,11 @@ async def test_breaker_skips_provider_after_failures(workdir: Path) -> None:
         service.providers = {"jev": failing}
         await service.start()
         try:
-            result1 = await service.classify(first, ["АВО"])
+            result1 = await service.classify(first, ["АВО"], user_id=1)
             assert result1["sentiment"] == "unknown"
             assert failing.calls == 1
             # предохранитель открыт — второй пост не уходит провайдеру
-            result2 = await service.classify(second, ["АВО"])
+            result2 = await service.classify(second, ["АВО"], user_id=1)
             assert result2["sentiment"] == "unknown"
             assert failing.calls == 1
         finally:
@@ -260,3 +258,36 @@ def test_map_finrubert_labels() -> None:
     assert mapped == {"positive": 0.1, "negative": 0.7, "neutral": 0.2}
     with pytest.raises(SentimentProviderError):
         map_label_probabilities({0: "LABEL_0"}, [0.5])
+
+@pytest.mark.asyncio
+async def test_per_user_sentiment_settings(workdir: Path) -> None:
+    settings = make_settings(database_path=str(workdir / "db.sqlite3"))
+    storage = Storage(workdir / "db.sqlite3")
+    await storage.connect()
+    try:
+        await storage.touch_user(1)
+        await storage.touch_user(2)
+        item = make_item(uid="x", text="АВО раскритиковала решение властей")
+        await storage.save_post(1, item, ["АВО"])
+        await storage.save_post(2, item, ["АВО"])
+        # у второго пользователя более жёсткий порог негатива
+        await storage.set_user_settings(
+            2,
+            {
+                "sentiment_neg_threshold": json.dumps(0.95),
+                "sentiment_pos_threshold": json.dumps(0.95),
+            },
+        )
+        service = SentimentService(settings, storage)
+        await service.start()
+        try:
+            one = await service.classify(item, ["АВО"], user_id=1)
+            two = await service.classify(item, ["АВО"], user_id=2)
+            assert one["sentiment"] == "negative"
+            assert two["sentiment"] == "neutral"
+            assert (await storage.sentiment_for("src", "x", 1))["sentiment"] == "negative"
+            assert (await storage.sentiment_for("src", "x", 2))["sentiment"] == "neutral"
+        finally:
+            await service.close()
+    finally:
+        await storage.close()

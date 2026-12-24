@@ -351,11 +351,11 @@ class Monitor:
         except Exception:  # pragma: no cover
             logger.exception("Не удалось записать упоминание в файл-лог")
 
-    async def _classify_and_log(self, item: NewsItem, hits: list[str]) -> None:
+    async def _classify_and_log(self, user_id: int, item: NewsItem, hits: list[str]) -> None:
         fields: dict = {}
         try:
-            if self.sentiment is not None and self.sentiment.enabled:
-                fields = await self.sentiment.classify(item, hits)
+            if self.sentiment is not None:
+                fields = await self.sentiment.classify(item, hits, user_id=user_id)
         except asyncio.CancelledError:
             raise
         except Exception:  # pragma: no cover
@@ -369,9 +369,9 @@ class Monitor:
             needs_review=bool(fields.get("sentiment_needs_review")),
         )
 
-    async def _schedule_mention(self, item: NewsItem, hits: list[str]) -> None:
-        if self.sentiment is not None and self.sentiment.enabled:
-            self._spawn(self._classify_and_log(item, hits))
+    async def _schedule_mention(self, user_id: int, item: NewsItem, hits: list[str]) -> None:
+        if self.sentiment is not None and await self.sentiment.enabled_for(user_id):
+            self._spawn(self._classify_and_log(user_id, item, hits))
         else:
             await self._write_mention(item, hits)
 
@@ -465,7 +465,7 @@ class Monitor:
                 continue
             matched += 1
             item.matched = hits
-            await self._schedule_mention(item, hits)
+            await self._schedule_mention(user_id, item, hits)
 
             if not should_notify:
                 # Базовый/устаревший материал: не ставим в очередь уведомлений.
@@ -533,7 +533,7 @@ class Monitor:
             if not hits:
                 continue
             item.matched = hits
-            await self._schedule_mention(item, hits)
+            await self._schedule_mention(user_id, item, hits)
             await self.storage.record_poll(
                 self.stats_key(instance), ok=True, fetched=1, matched=1
             )

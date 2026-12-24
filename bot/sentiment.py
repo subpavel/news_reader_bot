@@ -599,6 +599,100 @@ def build_state(item: NewsItem, matched: list[str], settings: AppSettings) -> di
     }
 
 
+SENTIMENT_OVERRIDE_KEYS = (
+    "sentiment_enabled",
+    "sentiment_mode",
+    "sentiment_provider",
+    "sentiment_fallback_chain",
+    "sentiment_min_relevance",
+    "sentiment_neg_threshold",
+    "sentiment_pos_threshold",
+    "sentiment_review_zone",
+    "sentiment_max_chars",
+    "sentiment_breaker_fails",
+    "sentiment_breaker_pause_sec",
+)
+
+
+def parse_user_overrides(raw: dict[str, str]) -> dict[str, Any]:
+    """Декодирует JSON-значения личных настроек из таблицы user_settings."""
+    overrides: dict[str, Any] = {}
+    for key in SENTIMENT_OVERRIDE_KEYS:
+        if key not in raw:
+            continue
+        try:
+            overrides[key] = json.loads(raw[key])
+        except (TypeError, json.JSONDecodeError):
+            logger.warning("Некорректное значение личной настройки %s: %r", key, raw[key])
+    return overrides
+
+
+async def user_effective_settings(
+    base: AppSettings, storage: Storage, user_id: int
+) -> AppSettings:
+    """Настройки приложения с учётом личных переопределений пользователя."""
+    overrides = parse_user_overrides(await storage.get_user_settings(user_id))
+    if not overrides:
+        return base
+    try:
+        return AppSettings.model_validate({**base.model_dump(), **overrides})
+    except Exception:
+        logger.exception(
+            "Некорректные личные настройки тональности пользователя %s", user_id
+        )
+        return base
+
+
+def provider_availability(settings: AppSettings) -> dict[str, dict[str, Any]]:
+    """Доступность провайдеров/моделей для выбора в веб-кабинете."""
+    ml_installed = (
+        importlib.util.find_spec("torch") is not None
+        and importlib.util.find_spec("transformers") is not None
+    )
+    jev_ready = bool(settings.jev_base_url and settings.jev_api_key)
+    llm_ready = bool(settings.llm_base_url and settings.llm_model)
+    return {
+        "finrubert": {
+            "label": f"FinRuBERT (локальная модель {settings.hf_model})",
+            "ready": bool(settings.hf_model and ml_installed),
+            "reason": (
+                "torch/transformers установлены"
+                if ml_installed
+                else "нужны torch/transformers (requirements-ml.txt)"
+            ),
+        },
+        "rule": {
+            "label": "Rule (словарная эвристика)",
+            "ready": True,
+            "reason": "работает без внешних сервисов",
+        },
+        "jev": {
+            "label": f"Jev (AITUNNEL, {settings.jev_model})",
+            "ready": jev_ready,
+            "reason": "JEV_API_KEY задан" if jev_ready else "нужен JEV_API_KEY в .env",
+        },
+        "llm": {
+            "label": f"LLM (OpenAI-совместимый, {settings.llm_model or 'модель не задана'})",
+            "ready": llm_ready,
+            "reason": (
+                "LLM_BASE_URL и LLM_MODEL заданы"
+                if llm_ready
+                else "нужны LLM_BASE_URL и LLM_MODEL в .env"
+            ),
+        },
+        "manual": {
+            "label": "Manual (только ручная разметка)",
+            "ready": True,
+            "reason": "автоматической классификации нет",
+        },
+        "none": {
+            "label": "None (тональность выключена)",
+            "ready": True,
+            "reason": "слой отключён",
+        },
+    }
+
+
 class SentimentService:
     """Классификация и запись тональности с цепочкой провайдеров и предохранителем."""
 
@@ -620,6 +714,7 @@ class SentimentService:
 
     @property
     def enabled(self) -> bool:
+        """Глобальный признак (настройки из .env), без личных переопределений."""
         return (
             self.settings.sentiment_enabled
             and self.settings.sentiment_mode != "off"
@@ -629,6 +724,19 @@ class SentimentService:
     @property
     def show_in_tables(self) -> bool:
         return self.enabled and self.settings.sentiment_mode == "active"
+
+    async def settings_for(self, user_id: int | None) -> AppSettings:
+        if user_id is None:
+            return self.settings
+        return await user_effective_settings(self.settings, self.storage, user_id)
+
+    async def enabled_for(self, user_id: int) -> bool:
+        effective = await self.settings_for(user_id)
+        return (
+            effective.sentiment_enabled
+            and effective.sentiment_mode != "off"
+            and effective.sentiment_provider not in {"none", "manual"}
+        )
 
     async def start(self) -> None:
         if self._session is None:
@@ -658,26 +766,28 @@ class SentimentService:
     def _breaker_success(self, provider: str) -> None:
         self._breaker.pop(provider, None)
 
-    def _breaker_fail(self, provider: str) -> None:
+    def _breaker_fail(self, provider: str, settings: AppSettings | None = None) -> None:
+        current = settings or self.settings
         state = self._breaker.setdefault(provider, {"fails": 0.0, "until": 0.0})
         state["fails"] += 1.0
-        if state["fails"] >= max(1, self.settings.sentiment_breaker_fails):
-            state["until"] = time.monotonic() + self.settings.sentiment_breaker_pause_sec
+        if state["fails"] >= max(1, current.sentiment_breaker_fails):
+            state["until"] = time.monotonic() + current.sentiment_breaker_pause_sec
             state["fails"] = 0.0
             logger.warning(
                 "Провайдер тональности %s поставлен на паузу на %s с",
                 provider,
-                self.settings.sentiment_breaker_pause_sec,
+                current.sentiment_breaker_pause_sec,
             )
 
     # --- цепочка -------------------------------------------------------
 
-    def _chain(self) -> list[str]:
-        primary = self.settings.sentiment_provider
+    def _chain(self, settings: AppSettings | None = None) -> list[str]:
+        current = settings or self.settings
+        primary = current.sentiment_provider
         chain: list[str] = []
         if primary not in {"manual", "none"}:
             chain.append(primary)
-        for part in self.settings.sentiment_fallback_chain.split(","):
+        for part in current.sentiment_fallback_chain.split(","):
             name = part.strip()
             if name and name not in chain:
                 chain.append(name)
@@ -690,13 +800,16 @@ class SentimentService:
                 result.append(name)
         return result
 
-    async def _classify_raw(self, state: dict[str, Any]) -> tuple[RawSentiment | None, str | None]:
+    async def _classify_raw(
+        self, state: dict[str, Any], settings: AppSettings | None = None
+    ) -> tuple[RawSentiment | None, str | None]:
+        current = settings or self.settings
         session = self._session
         if session is None:
             await self.start()
             session = self._session
         assert session is not None
-        for name in self._chain():
+        for name in self._chain(current):
             if self._breaker_open(name):
                 logger.info("Провайдер тональности %s на паузе (предохранитель)", name)
                 continue
@@ -710,7 +823,7 @@ class SentimentService:
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    self._breaker_fail(name)
+                    self._breaker_fail(name, current)
                     if attempt + 1 < attempts:
                         await asyncio.sleep(min(2 * (attempt + 1), 10))
                     else:
@@ -740,32 +853,47 @@ class SentimentService:
         }
 
     async def classify(
-        self, item: NewsItem, matched: list[str] | None = None, *, force: bool = False
+        self,
+        item: NewsItem,
+        matched: list[str] | None = None,
+        *,
+        user_id: int | None = None,
+        force: bool = False,
+        settings_override: AppSettings | None = None,
     ) -> dict[str, Any]:
         matched = matched if matched is not None else item.matched
-        key = f"{item.source_id}:{item.uid}"
-        lock = self._locks.setdefault(key, asyncio.Lock())
+        if settings_override is not None:
+            effective = settings_override
+        elif user_id is not None:
+            effective = await self.settings_for(user_id)
+        else:
+            effective = self.settings
+        if (
+            not effective.sentiment_enabled
+            or effective.sentiment_mode == "off"
+            or effective.sentiment_provider in {"none", "manual"}
+        ):
+            existing = await self.storage.sentiment_for(
+                item.source_id, item.uid, user_id
+            )
+            return existing or {}
+
+        lock_key = f"{user_id}:{item.source_id}:{item.uid}"
+        lock = self._locks.setdefault(lock_key, asyncio.Lock())
         async with lock:
-            existing = await self.storage.sentiment_for(item.source_id, item.uid)
+            existing = await self.storage.sentiment_for(
+                item.source_id, item.uid, user_id
+            )
             if existing and existing.get("sentiment_source") == "manual":
-                # Новая копия у другого пользователя могла появиться позже —
-                # досылаем ей уже готовую ручную метку.
-                await self.storage.update_sentiment(
-                    item.source_id, item.uid, self._fields_from_existing(existing)
-                )
                 return existing
             if existing and not force and existing.get("sentiment_source"):
-                # Уже классифицировано: копии, сохранённые позже, получают ту же метку.
-                await self.storage.update_sentiment(
-                    item.source_id, item.uid, self._fields_from_existing(existing)
-                )
                 return existing
 
-            state = build_state(item, matched, self.settings)
-            raw, used = await self._classify_raw(state)
+            state = build_state(item, matched, effective)
+            raw, used = await self._classify_raw(state, effective)
             now = iso(utcnow())
             if raw is None:
-                provider = self.settings.sentiment_provider
+                provider = effective.sentiment_provider
                 fields: dict[str, Any] = {
                     "sentiment": "unknown",
                     "sentiment_p_positive": None,
@@ -776,7 +904,7 @@ class SentimentService:
                     "sentiment_source": provider,
                     "sentiment_provider": provider,
                     "sentiment_model": self._provider_model(provider),
-                    "sentiment_prompt_version": self.settings.sentiment_prompt_version,
+                    "sentiment_prompt_version": effective.sentiment_prompt_version,
                     "sentiment_raw": json.dumps(
                         {"error": "все провайдеры недоступны"}, ensure_ascii=False
                     ),
@@ -785,9 +913,9 @@ class SentimentService:
                     "sentiment_needs_review": 0,
                 }
             else:
-                decision = decide_sentiment(raw, self.settings)
+                decision = decide_sentiment(raw, effective)
                 probabilities = decision["probabilities"]
-                provider = used or self.settings.sentiment_provider
+                provider = used or effective.sentiment_provider
                 fields = {
                     "sentiment": decision["sentiment"],
                     "sentiment_p_positive": probabilities.get("positive"),
@@ -798,28 +926,41 @@ class SentimentService:
                     "sentiment_source": provider,
                     "sentiment_provider": provider,
                     "sentiment_model": self._provider_model(provider),
-                    "sentiment_prompt_version": self.settings.sentiment_prompt_version,
+                    "sentiment_prompt_version": effective.sentiment_prompt_version,
                     "sentiment_raw": raw.raw,
                     "sentiment_cost_rub": raw.cost_rub,
                     "sentiment_at": now,
                     "sentiment_needs_review": 1 if decision["needs_review"] else 0,
                 }
-            await self.storage.update_sentiment(item.source_id, item.uid, fields)
+            if user_id is not None:
+                await self.storage.update_sentiment_for_user(
+                    user_id, item.source_id, item.uid, fields
+                )
+            else:
+                await self.storage.update_sentiment(item.source_id, item.uid, fields)
             return fields
 
     async def process_pending(self, limit: int = 50) -> int:
-        if not self.enabled:
-            return 0
         rows = await self.storage.sentiment_pending(limit)
         processed = 0
         for row in rows:
+            user_id = int(row["user_id"])
+            if not await self.enabled_for(user_id):
+                continue
             try:
-                await self.classify(_row_to_item(row), row.get("matched"))
+                await self.classify(
+                    _row_to_item(row), row.get("matched"), user_id=user_id
+                )
                 processed += 1
             except asyncio.CancelledError:
                 raise
             except Exception:  # pragma: no cover
-                logger.exception("Ошибка тональности для %s:%s", row["source_id"], row["uid"])
+                logger.exception(
+                    "Ошибка тональности для %s:%s (user %s)",
+                    row["source_id"],
+                    row["uid"],
+                    user_id,
+                )
         return processed
 
     async def pending_loop(self, interval: float = 60.0, limit: int = 50) -> None:
@@ -843,14 +984,13 @@ async def _run_reclassify(args: argparse.Namespace) -> int:
     except ConfigError as exc:
         print(f"Ошибка конфигурации: {exc}", file=sys.stderr)
         return 2
-    provider = (args.provider or settings.sentiment_provider).strip().lower()
-    if provider not in PROVIDER_CLASSES:
+    requested = (args.provider or "").strip().lower()
+    if requested and requested not in PROVIDER_CLASSES:
         print(
             "Провайдер должен быть одним из: jev, llm, rule, finrubert",
             file=sys.stderr,
         )
         return 2
-    settings = settings.model_copy(update={"sentiment_enabled": True, "sentiment_provider": provider})
     try:
         since = parse_since(args.since)
     except ValueError as exc:
@@ -860,33 +1000,56 @@ async def _run_reclassify(args: argparse.Namespace) -> int:
     storage = Storage(settings.database_file)
     await storage.connect()
     service = SentimentService(settings, storage)
-    node = service.providers.get(provider)
-    if node is None or not node.ready():
-        print(
-            f"Провайдер {provider} не настроен: проверьте ключи/URL в .env "
-            "(для rule настройки не нужны)",
-            file=sys.stderr,
-        )
-        await storage.close()
-        return 2
+    if requested:
+        node = service.providers.get(requested)
+        if node is None or not node.ready():
+            print(
+                f"Провайдер {requested} не настроен: проверьте ключи/URL в .env "
+                "(для rule настройки не нужны)",
+                file=sys.stderr,
+            )
+            await storage.close()
+            return 2
     await service.start()
     try:
-        model = service._provider_model(provider)
-        rows = await storage.sentiment_candidates(
-            since_dt,
-            provider=provider,
-            model=model,
-            prompt_version=settings.sentiment_prompt_version,
-            force=args.force,
-            limit=args.limit,
-        )
+        rows = await storage.sentiment_reclassify_rows(since_dt, limit=args.limit)
         counts: dict[str, int] = {}
+        processed = 0
         for row in rows:
+            user_id = int(row["user_id"])
+            effective = await service.settings_for(user_id)
+            effective = effective.model_copy(update={"sentiment_enabled": True})
+            if requested:
+                effective = effective.model_copy(
+                    update={"sentiment_provider": requested}
+                )
+            if effective.sentiment_provider in {"none", "manual"}:
+                continue
+            provider_name = effective.sentiment_provider
+            model = service._provider_model(provider_name)
+            prompt_version = effective.sentiment_prompt_version
+            if (
+                not args.force
+                and row.get("sentiment_source")
+                and row.get("sentiment") not in {None, "unknown"}
+                and row.get("sentiment_provider") == provider_name
+                and row.get("sentiment_model") == model
+                and row.get("sentiment_prompt_version") == prompt_version
+            ):
+                continue
             item = _row_to_item(row)
-            result = await service.classify(item, row.get("matched"), force=True)
+            result = await service.classify(
+                item,
+                row.get("matched"),
+                user_id=user_id,
+                force=True,
+                settings_override=effective,
+            )
+            processed += 1
             label = str(result.get("sentiment") or "unknown")
             counts[label] = counts.get(label, 0) + 1
-        print(f"Обработано: {len(rows)}; провайдер: {provider}; модель: {model}")
+        provider_label = requested or "настройки пользователей"
+        print(f"Обработано: {processed}; провайдер: {provider_label}")
         print("Итог: " + ", ".join(f"{key}={value}" for key, value in sorted(counts.items())))
     finally:
         await service.close()

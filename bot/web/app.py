@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import re
@@ -29,6 +30,11 @@ from ..report import (
     normalize_group_by,
     render_report,
     summary_to_table,
+)
+from ..sentiment import (
+    SENTIMENT_OVERRIDE_KEYS,
+    provider_availability,
+    user_effective_settings,
 )
 from ..storage import Storage
 from ..timeutil import get_timezone
@@ -70,6 +76,9 @@ GROUP_LABELS = {
     "pair": "По источнику и автору",
     "day": "По дням",
 }
+SENTIMENT_MODES = {"off", "shadow", "active"}
+SENTIMENT_PROVIDERS = {"jev", "llm", "rule", "finrubert", "manual", "none"}
+SENTIMENT_CHAIN_NAMES = {"jev", "llm", "rule", "finrubert", "manual"}
 
 
 def create_app(settings: AppSettings | None = None, *, storage: Storage | None = None) -> FastAPI:
@@ -171,7 +180,10 @@ def create_app(settings: AppSettings | None = None, *, storage: Storage | None =
             return value
         return default
 
-    def base_context(request: Request, user: str) -> dict:
+    def base_context(
+        request: Request, user: str, effective: AppSettings | None = None
+    ) -> dict:
+        active_settings = effective or settings
         return {
             "request": request,
             "user": user,
@@ -179,7 +191,14 @@ def create_app(settings: AppSettings | None = None, *, storage: Storage | None =
             "settings": settings,
             "sentiment_labels": SENTIMENT_LABELS,
             "sentiment_active": (
-                settings.sentiment_enabled and settings.sentiment_mode == "active"
+                active_settings.sentiment_enabled
+                and active_settings.sentiment_mode == "active"
+            ),
+            "sentiment_mode": (
+                "off"
+                if not active_settings.sentiment_enabled
+                or active_settings.sentiment_mode == "off"
+                else active_settings.sentiment_mode
             ),
             "sort_options": SORT_OPTIONS,
             "per_page_options": PER_PAGE_OPTIONS,
@@ -192,6 +211,15 @@ def create_app(settings: AppSettings | None = None, *, storage: Storage | None =
         if not user:
             return login_redirect(request)
         return user
+
+    async def viewer_context(request: Request, user: str):
+        storage = request.app.state.storage
+        account = await storage.get_web_account(user)
+        if account is None:
+            return None, None, settings
+        user_id = int(account["user_id"])
+        effective = await user_effective_settings(settings, storage, user_id)
+        return account, user_id, effective
 
     @app.get("/healthz")
     async def healthz(request: Request) -> JSONResponse:
@@ -326,16 +354,23 @@ def create_app(settings: AppSettings | None = None, *, storage: Storage | None =
             request.session.clear()
             return RedirectResponse("/login", status_code=303)
         user_id = int(account["user_id"])
+        effective = await user_effective_settings(settings, storage, user_id)
         keywords = [
             row for row in await storage.list_keywords(user_id) if int(row.get("active") or 0)
         ]
         sources = await storage.user_sources(user_id)
-        context = base_context(request, user)
+        overrides = await storage.get_user_settings(user_id)
+        context = base_context(request, user, effective)
         context.update(
             {
                 "keywords": keywords,
                 "sources": sources,
                 "user_id": user_id,
+                "sentiment": effective,
+                "provider_status": provider_availability(settings),
+                "sentiment_overrides": {
+                    key for key in SENTIMENT_OVERRIDE_KEYS if key in overrides
+                },
                 "msg": request.query_params.get("msg") or "",
                 "err": request.query_params.get("err") or "",
             }
@@ -370,6 +405,117 @@ def create_app(settings: AppSettings | None = None, *, storage: Storage | None =
                 raise ValueError("Файл слишком большой: максимум 512 КБ")
             return decode_text(data)
         return str(form.get(text_field) or "")
+
+    @app.post("/settings/sentiment", response_class=HTMLResponse)
+    async def settings_sentiment(request: Request):
+        user, user_id = await _settings_user(request)
+        if isinstance(user, RedirectResponse):
+            return user
+        form = await request.form()
+        if not verify_csrf(request, str(form.get("csrf") or "")):
+            return HTMLResponse("Ошибка CSRF-токена", status_code=400)
+        try:
+            mode = str(form.get("mode") or "off").strip().lower()
+            provider = str(form.get("provider") or "finrubert").strip().lower()
+            chain = [
+                part.strip().lower()
+                for part in str(form.get("fallback_chain") or "").split(",")
+                if part.strip()
+            ]
+            if mode not in SENTIMENT_MODES:
+                raise ValueError("неизвестный режим тональности")
+            if provider not in SENTIMENT_PROVIDERS:
+                raise ValueError("неизвестный провайдер тональности")
+            if any(name not in SENTIMENT_CHAIN_NAMES for name in chain):
+                raise ValueError(
+                    "в цепочке допустимы только jev, llm, rule, finrubert, manual"
+                )
+            min_relevance = float(str(form.get("min_relevance") or "0.6"))
+            neg_threshold = float(str(form.get("neg_threshold") or "0.7"))
+            pos_threshold = float(str(form.get("pos_threshold") or "0.7"))
+            review_zone = float(str(form.get("review_zone") or "0.6"))
+            for name, value in (
+                ("MIN_RELEVANCE", min_relevance),
+                ("NEG_THRESHOLD", neg_threshold),
+                ("POS_THRESHOLD", pos_threshold),
+                ("REVIEW_ZONE", review_zone),
+            ):
+                if not 0.0 <= value <= 1.0:
+                    raise ValueError(f"{name} должен быть от 0 до 1")
+            max_chars = int(str(form.get("max_chars") or "1200"))
+            breaker_fails = int(str(form.get("breaker_fails") or "5"))
+            breaker_pause = int(str(form.get("breaker_pause_sec") or "600"))
+            if not 100 <= max_chars <= 4000:
+                raise ValueError("MAX_CHARS должен быть от 100 до 4000")
+            if not 1 <= breaker_fails <= 100:
+                raise ValueError("BREAKER_FAILS должен быть от 1 до 100")
+            if not 0 <= breaker_pause <= 86400:
+                raise ValueError("BREAKER_PAUSE_SEC должен быть от 0 до 86400")
+            overrides = {
+                "sentiment_enabled": bool(form.get("enabled")),
+                "sentiment_mode": mode,
+                "sentiment_provider": provider,
+                "sentiment_fallback_chain": ",".join(chain),
+                "sentiment_min_relevance": min_relevance,
+                "sentiment_neg_threshold": neg_threshold,
+                "sentiment_pos_threshold": pos_threshold,
+                "sentiment_review_zone": review_zone,
+                "sentiment_max_chars": max_chars,
+                "sentiment_breaker_fails": breaker_fails,
+                "sentiment_breaker_pause_sec": breaker_pause,
+            }
+            AppSettings.model_validate({**settings.model_dump(), **overrides})
+        except Exception as exc:
+            return _settings_redirect(err=f"Ошибка настроек тональности: {str(exc)[:300]}")
+        storage = request.app.state.storage
+        old = await user_effective_settings(settings, storage, user_id)
+        await storage.set_user_settings(
+            user_id,
+            {
+                key: json.dumps(value, ensure_ascii=False)
+                for key, value in overrides.items()
+            },
+        )
+        msg = "Настройки тональности сохранены."
+        classification_changed = any(
+            (
+                old.sentiment_provider != provider,
+                old.sentiment_fallback_chain != ",".join(chain),
+                old.sentiment_min_relevance != min_relevance,
+                old.sentiment_neg_threshold != neg_threshold,
+                old.sentiment_pos_threshold != pos_threshold,
+                old.sentiment_review_zone != review_zone,
+                old.sentiment_max_chars != max_chars,
+            )
+        )
+        if (
+            classification_changed
+            and bool(form.get("reclassify"))
+            and bool(form.get("enabled"))
+            and mode != "off"
+            and provider not in {"none", "manual"}
+        ):
+            cleared = await storage.reset_sentiment_for_user(user_id)
+            msg += (
+                f" Автоматические метки сброшены ({cleared}); они будут"
+                " пересчитаны фоновой задачей в течение минуты."
+            )
+        return _settings_redirect(msg=msg)
+
+    @app.post("/settings/sentiment/reset", response_class=HTMLResponse)
+    async def settings_sentiment_reset(request: Request):
+        user, user_id = await _settings_user(request)
+        if isinstance(user, RedirectResponse):
+            return user
+        form = await request.form()
+        if not verify_csrf(request, str(form.get("csrf") or "")):
+            return HTMLResponse("Ошибка CSRF-токена", status_code=400)
+        await request.app.state.storage.delete_user_settings(
+            user_id, list(SENTIMENT_OVERRIDE_KEYS)
+        )
+        return _settings_redirect(
+            msg="Настройки тональности сброшены к значениям по умолчанию из .env."
+        )
 
     @app.post("/settings/keywords/add", response_class=HTMLResponse)
     async def settings_add_keyword(request: Request):
@@ -486,14 +632,20 @@ def create_app(settings: AppSettings | None = None, *, storage: Storage | None =
         if isinstance(user, RedirectResponse):
             return user
         st = request.app.state.storage
+        account, viewer_user_id, effective = await viewer_context(request, user)
+        if account is None:
+            request.session.clear()
+            return RedirectResponse("/login", status_code=303)
         filters = parse_filters(request.query_params)
-        rows, total, pages = await journal_rows(st, filters, settings)
-        options = await filter_options(st, settings)
+        rows, total, pages = await journal_rows(
+            st, filters, effective, viewer_user_id
+        )
+        options = await filter_options(st, effective)
         query_base = filters_to_query(filters, include_page=False)
         summary_query = filters_to_query(
             filters, include_page=False, extra={"group": "pair"}
         )
-        context = base_context(request, user)
+        context = base_context(request, user, effective)
         context.update(
             {
                 "filters": filters,
@@ -513,13 +665,15 @@ def create_app(settings: AppSettings | None = None, *, storage: Storage | None =
         )
         return templates.TemplateResponse(request, "journal.html", context)
 
-    def _summary_data(rows: list[dict], group: str):
+    def _summary_data(
+        rows: list[dict], group: str, effective: AppSettings
+    ):
         group_by = normalize_group_by(group)
         include_sentiment = (
-            settings.sentiment_enabled and settings.sentiment_mode == "active"
+            effective.sentiment_enabled and effective.sentiment_mode == "active"
         )
         summary = build_summary(
-            rows, group_by, settings.timezone, include_sentiment=include_sentiment
+            rows, group_by, effective.timezone, include_sentiment=include_sentiment
         )
         headers = report_headers(summary)
         body = [report_row_cells(summary, row) for row in summary["rows"]]
@@ -538,27 +692,31 @@ def create_app(settings: AppSettings | None = None, *, storage: Storage | None =
         if isinstance(user, RedirectResponse):
             return user
         st = request.app.state.storage
+        account, viewer_user_id, effective = await viewer_context(request, user)
+        if account is None:
+            request.session.clear()
+            return RedirectResponse("/login", status_code=303)
         filters = parse_filters(request.query_params)
         group = request.query_params.get("group") or "pair"
         try:
             normalize_group_by(group)
         except ValueError:
             group = "pair"
-        rows = await all_rows(st, filters, settings)
-        options = await filter_options(st, settings)
+        rows = await all_rows(st, filters, effective, viewer_user_id)
+        options = await filter_options(st, effective)
         summary, headers, body, total_cells, top_sources, top_authors = _summary_data(
-            rows, group
+            rows, group, effective
         )
         shadow_counts = None
         shadow_review = 0
-        if settings.sentiment_enabled and settings.sentiment_mode == "shadow":
+        if effective.sentiment_enabled and effective.sentiment_mode == "shadow":
             shadow_counts = Counter(
                 str(row.get("sentiment"))
                 for row in rows
                 if row.get("sentiment") not in {None, ""}
             )
             shadow_review = sum(1 for row in rows if row.get("sentiment_needs_review"))
-        context = base_context(request, user)
+        context = base_context(request, user, effective)
         context.update(
             {
                 "filters": filters,
@@ -591,6 +749,10 @@ def create_app(settings: AppSettings | None = None, *, storage: Storage | None =
         if isinstance(user, RedirectResponse):
             return user
         st = request.app.state.storage
+        account, viewer_user_id, effective = await viewer_context(request, user)
+        if account is None:
+            request.session.clear()
+            return RedirectResponse("/login", status_code=303)
         filters = parse_filters(request.query_params)
         group = request.query_params.get("group") or "pair"
         try:
@@ -600,8 +762,8 @@ def create_app(settings: AppSettings | None = None, *, storage: Storage | None =
         fmt = request.query_params.get("format") or "csv"
         if fmt not in {"csv", "xlsx"}:
             fmt = "csv"
-        rows = await all_rows(st, filters, settings)
-        summary, *_ = _summary_data(rows, group)
+        rows = await all_rows(st, filters, effective, viewer_user_id)
+        summary, *_ = _summary_data(rows, group, effective)
         content, extension, media_type = render_report(summary, fmt)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M")
         filename = f"mentions_{stamp}.{extension}"
@@ -617,11 +779,12 @@ def create_app(settings: AppSettings | None = None, *, storage: Storage | None =
         if isinstance(user, RedirectResponse):
             return user
         st = request.app.state.storage
+        account, _, effective = await viewer_context(request, user)
         row = await get_mention(st, post_id)
         if row is None:
             return HTMLResponse("<h1>Упоминание не найдено</h1>", status_code=404)
         back = safe_next(request.query_params.get("back"), "/")
-        context = base_context(request, user)
+        context = base_context(request, user, effective)
         context.update({"row": row, "back": back})
         return templates.TemplateResponse(request, "mention.html", context)
 

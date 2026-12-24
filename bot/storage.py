@@ -62,6 +62,16 @@ CREATE TABLE IF NOT EXISTS web_users (
 );
 """
 
+USER_SETTINGS_TABLE = """
+CREATE TABLE IF NOT EXISTS user_settings (
+    user_id    INTEGER NOT NULL,
+    key        TEXT NOT NULL,
+    value      TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, key)
+);
+"""
+
 USER_KEYWORDS_TABLE = """
 CREATE TABLE IF NOT EXISTS user_keywords (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -180,6 +190,7 @@ CREATE INDEX IF NOT EXISTS idx_user_sources_user ON user_sources (user_id);
 SCHEMA = (
     USERS_TABLE
     + WEB_USERS_TABLE
+    + USER_SETTINGS_TABLE
     + USER_KEYWORDS_TABLE
     + USER_SOURCES_TABLE
     + POSTS_TABLE
@@ -893,27 +904,109 @@ class Storage:
             "WHERE p2.source_id = p.source_id AND p2.uid = p.uid AND p2.is_match = 1)"
         )
 
-    async def sentiment_for(self, source_id: str, uid: str) -> dict[str, Any] | None:
+    async def get_user_settings(self, user_id: int) -> dict[str, str]:
         cursor = await self.db.execute(
-            "SELECT * FROM posts WHERE source_id = ? AND uid = ? AND is_match = 1 "
-            "ORDER BY (CASE WHEN sentiment_source = 'manual' THEN 0 ELSE 1 END), id LIMIT 1",
-            (source_id, uid),
+            "SELECT key, value FROM user_settings WHERE user_id = ?", (user_id,)
         )
+        return {str(row["key"]): str(row["value"]) for row in await cursor.fetchall()}
+
+    async def set_user_settings(self, user_id: int, values: dict[str, str]) -> None:
+        if not values:
+            return
+        now = iso(utcnow())
+        async with self._lock:
+            for key, value in values.items():
+                await self.db.execute(
+                    "INSERT INTO user_settings (user_id, key, value, updated_at) "
+                    "VALUES (?, ?, ?, ?) ON CONFLICT(user_id, key) DO UPDATE SET "
+                    "value = excluded.value, updated_at = excluded.updated_at",
+                    (user_id, key, value, now),
+                )
+            await self.db.commit()
+
+    async def delete_user_settings(
+        self, user_id: int, keys: list[str] | None = None
+    ) -> int:
+        async with self._lock:
+            if keys is None:
+                cursor = await self.db.execute(
+                    "DELETE FROM user_settings WHERE user_id = ?", (user_id,)
+                )
+            else:
+                if not keys:
+                    return 0
+                placeholders = ",".join("?" for _ in keys)
+                cursor = await self.db.execute(
+                    f"DELETE FROM user_settings WHERE user_id = ? AND key IN ({placeholders})",
+                    [user_id, *keys],
+                )
+            await self.db.commit()
+            return cursor.rowcount
+
+    async def reset_sentiment_for_user(self, user_id: int) -> int:
+        """Сбрасывает автоматическую тональность пользователя для переобработки."""
+        async with self._lock:
+            cursor = await self.db.execute(
+                "UPDATE posts SET sentiment = NULL, sentiment_p_positive = NULL, "
+                "sentiment_p_neutral = NULL, sentiment_p_negative = NULL, "
+                "sentiment_confidence = NULL, sentiment_relevant_p = NULL, "
+                "sentiment_source = NULL, sentiment_provider = NULL, "
+                "sentiment_model = NULL, sentiment_prompt_version = NULL, "
+                "sentiment_raw = NULL, sentiment_cost_rub = NULL, sentiment_at = NULL, "
+                "sentiment_needs_review = 0 "
+                "WHERE user_id = ? AND is_match = 1 "
+                "AND COALESCE(sentiment_source, '') <> 'manual'",
+                (user_id,),
+            )
+            await self.db.commit()
+            return cursor.rowcount
+
+    async def sentiment_for(
+        self, source_id: str, uid: str, user_id: int | None = None
+    ) -> dict[str, Any] | None:
+        if user_id is not None:
+            cursor = await self.db.execute(
+                "SELECT * FROM posts WHERE user_id = ? AND source_id = ? AND uid = ? "
+                "AND is_match = 1 LIMIT 1",
+                (user_id, source_id, uid),
+            )
+        else:
+            cursor = await self.db.execute(
+                "SELECT * FROM posts WHERE source_id = ? AND uid = ? AND is_match = 1 "
+                "ORDER BY (CASE WHEN sentiment_source = 'manual' THEN 0 ELSE 1 END), id LIMIT 1",
+                (source_id, uid),
+            )
         row = await cursor.fetchone()
         return self._post_dict(row) if row is not None else None
 
     async def sentiment_pending(self, limit: int = 50) -> list[dict[str, Any]]:
         cursor = await self.db.execute(
-            f"""
+            """
             SELECT p.* FROM posts p
             WHERE p.is_match = 1
               AND p.sentiment_source IS NULL
-              AND {self._canonical_post_condition()}
             ORDER BY COALESCE(p.published_at, p.found_at) ASC
             LIMIT ?
             """,
             (int(limit),),
         )
+        return [self._post_dict(row) for row in await cursor.fetchall()]
+
+    async def sentiment_reclassify_rows(
+        self, since: datetime, *, limit: int | None = None
+    ) -> list[dict[str, Any]]:
+        query = """
+            SELECT p.* FROM posts p
+            WHERE p.is_match = 1
+              AND COALESCE(p.published_at, p.found_at) >= ?
+              AND COALESCE(p.sentiment_source, '') <> 'manual'
+            ORDER BY COALESCE(p.published_at, p.found_at) DESC
+        """
+        params: list[Any] = [iso(since)]
+        if limit is not None:
+            query += " LIMIT ?"
+            params.append(int(limit))
+        cursor = await self.db.execute(query, params)
         return [self._post_dict(row) for row in await cursor.fetchall()]
 
     async def sentiment_candidates(
@@ -948,10 +1041,8 @@ class Storage:
         cursor = await self.db.execute(query, params)
         return [self._post_dict(row) for row in await cursor.fetchall()]
 
-    async def update_sentiment(
-        self, source_id: str, uid: str, fields: dict[str, Any]
-    ) -> int:
-        """Пишет результат тональности во все копии поста, кроме ручных меток."""
+    @staticmethod
+    def _sentiment_assignments(fields: dict[str, Any]) -> dict[str, Any]:
         allowed = {
             "sentiment",
             "sentiment_p_positive",
@@ -968,7 +1059,13 @@ class Storage:
             "sentiment_at",
             "sentiment_needs_review",
         }
-        updates = {key: value for key, value in fields.items() if key in allowed}
+        return {key: value for key, value in fields.items() if key in allowed}
+
+    async def update_sentiment(
+        self, source_id: str, uid: str, fields: dict[str, Any]
+    ) -> int:
+        """Пишет результат тональности во все копии поста, кроме ручных меток."""
+        updates = self._sentiment_assignments(fields)
         if not updates:
             return 0
         assignments = ", ".join(f"{key} = ?" for key in updates)
@@ -976,6 +1073,25 @@ class Storage:
         async with self._lock:
             cursor = await self.db.execute(
                 f"UPDATE posts SET {assignments} WHERE source_id = ? AND uid = ? "
+                "AND COALESCE(sentiment_source, '') <> 'manual'",
+                params,
+            )
+            await self.db.commit()
+            return cursor.rowcount
+
+    async def update_sentiment_for_user(
+        self, user_id: int, source_id: str, uid: str, fields: dict[str, Any]
+    ) -> int:
+        """Пишет тональность только в копию конкретного пользователя."""
+        updates = self._sentiment_assignments(fields)
+        if not updates:
+            return 0
+        assignments = ", ".join(f"{key} = ?" for key in updates)
+        params: list[Any] = list(updates.values()) + [user_id, source_id, uid]
+        async with self._lock:
+            cursor = await self.db.execute(
+                f"UPDATE posts SET {assignments} "
+                "WHERE user_id = ? AND source_id = ? AND uid = ? "
                 "AND COALESCE(sentiment_source, '') <> 'manual'",
                 params,
             )

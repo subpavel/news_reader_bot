@@ -109,4 +109,86 @@
     <p class="muted">Формат и примеры — в <code>config/sources.example.yaml</code>. Добавляются/обновляются по id.</p>
   </section>
 </div>
+
+<section class="card">
+  <div class="page-head">
+    <div>
+      <h2>Тональность</h2>
+      <p class="muted">
+        Личные настройки: выберите модель/провайдера для анализа тональности ваших упоминаний.
+        {% if sentiment_overrides %}<span class="badge warn">есть личные отличия от .env</span>{% endif %}
+      </p>
+    </div>
+  </div>
+  <form method="post" action="/settings/sentiment" class="stack-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label class="checkline">
+      <input type="checkbox" name="enabled" value="1" {% if sentiment.sentiment_enabled %}checked{% endif %}>
+      включить тональность для моих упоминаний
+    </label>
+    <div class="filter-grid">
+      <label>Режим
+        <select name="mode">
+          {% for value, label in [('off','выключено (off)'), ('shadow','теневой (shadow)'), ('active','активный (active)')] %}
+          <option value="{{ value }}" {% if sentiment.sentiment_mode == value %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Модель / провайдер
+        <select name="provider">
+          {% for value in ['finrubert', 'rule', 'jev', 'llm', 'manual', 'none'] %}
+          <option value="{{ value }}" {% if sentiment.sentiment_provider == value %}selected{% endif %}>
+            {{ provider_status[value].label }}{% if not provider_status[value].ready %} — недоступен{% endif %}
+          </option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Резервная цепочка
+        <input type="text" name="fallback_chain" value="{{ sentiment.sentiment_fallback_chain }}" placeholder="finrubert,rule,manual">
+      </label>
+    </div>
+    <details>
+      <summary>Пороги и лимиты</summary>
+      <div class="filter-grid">
+        <label>Минимальная релевантность
+          <input type="number" name="min_relevance" min="0" max="1" step="0.05" value="{{ sentiment.sentiment_min_relevance }}">
+        </label>
+        <label>Порог негатива
+          <input type="number" name="neg_threshold" min="0" max="1" step="0.05" value="{{ sentiment.sentiment_neg_threshold }}">
+        </label>
+        <label>Порог позитива
+          <input type="number" name="pos_threshold" min="0" max="1" step="0.05" value="{{ sentiment.sentiment_pos_threshold }}">
+        </label>
+        <label>Зона проверки
+          <input type="number" name="review_zone" min="0" max="1" step="0.05" value="{{ sentiment.sentiment_review_zone }}">
+        </label>
+        <label>Максимум символов
+          <input type="number" name="max_chars" min="100" max="4000" step="100" value="{{ sentiment.sentiment_max_chars }}">
+        </label>
+        <label>Ошибок до предохранителя
+          <input type="number" name="breaker_fails" min="1" max="100" step="1" value="{{ sentiment.sentiment_breaker_fails }}">
+        </label>
+        <label>Пауза предохранителя, сек
+          <input type="number" name="breaker_pause_sec" min="0" max="86400" step="60" value="{{ sentiment.sentiment_breaker_pause_sec }}">
+        </label>
+      </div>
+    </details>
+    <label class="checkline">
+      <input type="checkbox" name="reclassify" value="1" checked>
+      переклассифицировать мои упоминания при изменении модели или порогов
+    </label>
+    <p class="muted">
+      Доступность: {% for name, info in provider_status.items() %}{{ name }} — {{ "да" if info.ready else info.reason }}{% if not loop.last %}; {% endif %}{% endfor %}.
+      Ключи Jev/LLM и параметры локальной модели задаются в <code>.env</code>.
+      После смены настроек метки пересчитываются фоновой задачей в течение минуты; ручные метки не сбрасываются.
+    </p>
+    <div class="filter-actions">
+      <button type="submit" class="primary">Сохранить тональность</button>
+    </div>
+  </form>
+  <form method="post" action="/settings/sentiment/reset" class="inline">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="submit" class="link-button">Сбросить к значениям .env</button>
+  </form>
+</section>
 {% endblock %}

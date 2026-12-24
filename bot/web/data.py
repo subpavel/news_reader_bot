@@ -147,13 +147,28 @@ def _date_conditions(filters: Filters, settings: AppSettings) -> tuple[list[str]
     return conditions, params
 
 
-def build_where(filters: Filters, settings: AppSettings) -> tuple[str, list[Any]]:
-    conditions = [
-        "p.is_match = 1",
-        "NOT EXISTS (SELECT 1 FROM posts p2 WHERE p2.source_id = p.source_id "
-        "AND p2.uid = p.uid AND p2.is_match = 1 AND p2.id < p.id)",
-    ]
+def build_where(
+    filters: Filters, settings: AppSettings, viewer_user_id: int | None = None
+) -> tuple[str, list[Any]]:
+    conditions = ["p.is_match = 1"]
     params: list[Any] = []
+    if viewer_user_id is None:
+        conditions.append(
+            "NOT EXISTS (SELECT 1 FROM posts p2 WHERE p2.source_id = p.source_id "
+            "AND p2.uid = p.uid AND p2.is_match = 1 AND p2.id < p.id)"
+        )
+    else:
+        # Одна запись на (source_id, uid): если у зрителя есть своя копия —
+        # показываем её (его тональность/метки), иначе самую раннюю чужую.
+        conditions.append(
+            "NOT EXISTS (SELECT 1 FROM posts p2 WHERE p2.source_id = p.source_id "
+            "AND p2.uid = p.uid AND p2.is_match = 1 AND p2.id <> p.id AND ("
+            "(p2.user_id = ? AND p.user_id <> ?) OR "
+            "((p2.user_id = ?) = (p.user_id = ?) AND p2.id < p.id)))"
+        )
+        params.extend(
+            [viewer_user_id, viewer_user_id, viewer_user_id, viewer_user_id]
+        )
     date_conditions, date_params = _date_conditions(filters, settings)
     conditions += date_conditions
     params += date_params
@@ -207,9 +222,12 @@ def _order(sort: str) -> str:
 
 
 async def journal_rows(
-    storage: Storage, filters: Filters, settings: AppSettings
+    storage: Storage,
+    filters: Filters,
+    settings: AppSettings,
+    viewer_user_id: int | None = None,
 ) -> tuple[list[dict[str, Any]], int, int]:
-    where, params = build_where(filters, settings)
+    where, params = build_where(filters, settings, viewer_user_id)
     cursor = await storage.db.execute(
         f"SELECT COUNT(*) AS n FROM posts p WHERE {where}", params
     )
@@ -225,9 +243,12 @@ async def journal_rows(
 
 
 async def all_rows(
-    storage: Storage, filters: Filters, settings: AppSettings
+    storage: Storage,
+    filters: Filters,
+    settings: AppSettings,
+    viewer_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
-    where, params = build_where(filters, settings)
+    where, params = build_where(filters, settings, viewer_user_id)
     cursor = await storage.db.execute(
         f"SELECT p.* FROM posts p WHERE {where} ORDER BY {_order('date_desc')}", params
     )

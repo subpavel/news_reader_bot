@@ -71,9 +71,8 @@ async def run_collector(settings: AppSettings) -> None:
     heartbeat = settings.database_file.parent / "collector.heartbeat"
     tasks: list[asyncio.Task[None]] = []
     try:
-        if sentiment.enabled:
-            await sentiment.start()
-            tasks.append(asyncio.create_task(sentiment.pending_loop(), name="sentiment"))
+        await sentiment.start()
+        tasks.append(asyncio.create_task(sentiment.pending_loop(), name="sentiment"))
         await monitor.seed_all_defaults()
         await backfill_search_text(settings, storage)
         await monitor.start()

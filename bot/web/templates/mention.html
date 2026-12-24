@@ -13,11 +13,13 @@
 </div>
 
 <div class="badges">
+  {% if sentiment_mode != 'off' %}
   {% if row.sentiment %}
   <span class="badge {{ row.sentiment }}">{{ sentiment_labels.get(row.sentiment, row.sentiment) }}</span>
   {% endif %}
   {% if row.sentiment_needs_review %}<span class="badge warn">на проверке</span>{% endif %}
   {% if row.sentiment_source %}<span class="badge">метка: {{ row.sentiment_source }}</span>{% endif %}
+  {% endif %}
   {% if row.processed %}<span class="badge ok">обработано</span>{% endif %}
   {% if row.important %}<span class="badge important-badge">важное</span>{% endif %}
 </div>
@@ -34,7 +36,7 @@
   {% endif %}
 </section>
 
-{% if row.sentiment_p_positive is not none or row.sentiment_p_neutral is not none or row.sentiment_p_negative is not none %}
+{% if sentiment_mode != 'off' and (row.sentiment_p_positive is not none or row.sentiment_p_neutral is not none or row.sentiment_p_negative is not none) %}
 <section class="card">
   <h2>Вероятности модели</h2>
   <table class="data compact">
@@ -48,7 +50,7 @@
 </section>
 {% endif %}
 
-{% if not sentiment_active and row.sentiment %}
+{% if sentiment_mode == 'shadow' and row.sentiment %}
 <p class="note">Тональность в теневом режиме (shadow): результат сохранён, но в таблицах и выводах пока не используется.</p>
 {% endif %}
 

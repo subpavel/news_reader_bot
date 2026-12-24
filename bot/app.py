@@ -183,11 +183,10 @@ async def run(settings: AppSettings, *, bot_only: bool = False) -> None:
         me = await bot.get_me()
         logger.info("Бот @%s запущен%s", me.username, " (только Telegram)" if bot_only else "")
         await bot.set_my_commands(BOT_COMMANDS)
-        if sentiment.enabled:
-            await sentiment.start()
-            bg_tasks.append(
-                asyncio.create_task(sentiment.pending_loop(), name="sentiment")
-            )
+        await sentiment.start()
+        bg_tasks.append(
+            asyncio.create_task(sentiment.pending_loop(), name="sentiment")
+        )
         await monitor.start()
         await check_telegram_sources(
             bot,

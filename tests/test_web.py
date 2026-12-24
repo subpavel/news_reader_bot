@@ -1,3 +1,4 @@
+import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9,9 +10,11 @@ from bot.config import AppSettings, SourceConfig
 from bot.keywords import KeywordMatcher
 from bot.models import NewsItem
 from bot.storage import Storage
+from bot.sentiment import user_effective_settings
 from bot.timeutil import get_timezone
 from bot.web.app import create_app
 from bot.web.auth import hash_password, parse_web_users, verify_password
+from bot.web.data import Filters, journal_rows
 
 
 def make_settings(keywords_file: Path, workdir: Path, **overrides) -> AppSettings:
@@ -445,5 +448,110 @@ async def test_shadow_mode_hides_sentiment_from_tables(
             p1 = next(row for row in rows if row["source_id"] == "frankmedia")
             card = client.get(f"/mention/{p1['id']}")
             assert "shadow" in card.text
+    finally:
+        await storage.close()
+
+@pytest.mark.asyncio
+async def test_per_user_sentiment_settings_ui(
+    workdir: Path, keywords_file: Path
+) -> None:
+    settings = make_settings(
+        keywords_file,
+        workdir,
+    )
+    storage = await seed_storage(settings)
+    try:
+        app = create_app(settings, storage=storage)
+        with TestClient(app) as client:
+            login(client)
+            page = client.get("/settings")
+            assert "Тональность" in page.text
+            assert "FinRuBERT" in page.text
+            csrf = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
+            saved = client.post(
+                "/settings/sentiment",
+                data={
+                    "csrf": csrf,
+                    "enabled": "1",
+                    "mode": "shadow",
+                    "provider": "rule",
+                    "fallback_chain": "rule,manual",
+                    "min_relevance": "0.6",
+                    "neg_threshold": "0.9",
+                    "pos_threshold": "0.8",
+                    "review_zone": "0.5",
+                    "max_chars": "900",
+                    "breaker_fails": "3",
+                    "breaker_pause_sec": "120",
+                },
+                follow_redirects=True,
+            )
+            assert saved.status_code == 200
+            assert "Настройки тональности сохранены" in saved.text
+            account = await storage.get_web_account("admin")
+            assert account is not None
+            admin_id = int(account["user_id"])
+            raw = await storage.get_user_settings(admin_id)
+            assert json.loads(raw["sentiment_provider"]) == "rule"
+            assert json.loads(raw["sentiment_mode"]) == "shadow"
+            assert json.loads(raw["sentiment_neg_threshold"]) == 0.9
+            effective = await user_effective_settings(settings, storage, admin_id)
+            assert effective.sentiment_provider == "rule"
+            assert effective.sentiment_mode == "shadow"
+            # у другого пользователя своих настроек нет — действуют значения .env
+            other_id = await storage.create_web_account(
+                "other", hash_password("password123")
+            )
+            assert other_id is not None
+            other_effective = await user_effective_settings(
+                settings, storage, other_id
+            )
+            assert other_effective.sentiment_provider == "jev"
+            assert other_effective.sentiment_neg_threshold == 0.7
+    finally:
+        await storage.close()
+
+
+@pytest.mark.asyncio
+async def test_journal_prefers_viewer_copy_with_own_sentiment(
+    workdir: Path, keywords_file: Path
+) -> None:
+    settings = make_settings(
+        keywords_file,
+        workdir,
+        sentiment_enabled=True,
+        sentiment_mode="active",
+    )
+    storage = Storage(settings.database_file)
+    await storage.connect()
+    try:
+        await storage.touch_user(1)
+        await storage.touch_user(2)
+        item = NewsItem(
+            source_id="src",
+            source_title="Лента",
+            source_kind="rss",
+            uid="shared",
+            title="АВО провела встречу",
+        )
+        await storage.save_post(1, item, ["АВО"])
+        await storage.save_post(2, item, ["АВО"])
+        await storage.db.execute(
+            "UPDATE posts SET sentiment = 'positive', sentiment_source = 'rule', "
+            "sentiment_needs_review = 0 WHERE user_id = 1"
+        )
+        await storage.db.execute(
+            "UPDATE posts SET sentiment = 'negative', sentiment_source = 'rule', "
+            "sentiment_needs_review = 0 WHERE user_id = 2"
+        )
+        await storage.db.commit()
+        filters = Filters()
+        rows1, total1, _ = await journal_rows(storage, filters, settings, 1)
+        rows2, total2, _ = await journal_rows(storage, filters, settings, 2)
+        rows0, _, _ = await journal_rows(storage, filters, settings, None)
+        assert total1 == 1 and total2 == 1
+        assert rows1[0]["sentiment"] == "positive"
+        assert rows2[0]["sentiment"] == "negative"
+        assert rows0[0]["sentiment"] == "positive"  # каноническая (первая) копия
     finally:
         await storage.close()
