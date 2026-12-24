@@ -231,8 +231,9 @@ def decide_sentiment(raw: RawSentiment, settings: AppSettings) -> dict[str, Any]
         sentiment = "neutral"
     needs_review = False
     if max_prob < settings.sentiment_review_zone:
+        # Неуверенный ответ — просто нейтральный, без пугающей пометки
+        # «на проверке»: нейтральность здесь и есть корректный результат.
         sentiment = "neutral"
-        needs_review = True
     return {
         "sentiment": sentiment,
         "needs_review": needs_review,

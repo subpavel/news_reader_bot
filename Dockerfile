@@ -17,12 +17,16 @@ RUN apt-get update \
 COPY requirements.txt requirements-ml.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Локальная FinRuBERT: docker build --build-arg INSTALL_ML=true .
-ARG INSTALL_ML=false
+# Локальная FinRuBERT: по умолчанию образ собирается с torch/transformers.
+# Для облегчённого образа без ML: docker build --build-arg INSTALL_ML=false .
+ARG INSTALL_ML=true
 RUN if [ "$INSTALL_ML" = "true" ]; then pip install --no-cache-dir -r requirements-ml.txt; fi
 
 COPY bot ./bot
 COPY config ./config
+# Локальная FinRuBERT: файлы модели лежат в models/finrubert (git LFS)
+# и копируются в образ.
+COPY models ./models
 
 # Российский доверенный корневой сертификат нужен для tbank.ru/Пульса.
 # build_ssl_context() добавляет к системному хранилищу ещё и certifi.
@@ -30,11 +34,9 @@ RUN cp config/certs/russian_trusted_root_ca.crt \
        /usr/local/share/ca-certificates/russian_trusted_root_ca.crt \
     && update-ca-certificates
 
-# Каталог для SQLite и локальной ML-модели. Владелец — непривилегированный пользователь.
-# models/ не копируется в образ и не скачивается из сети: в docker-compose он
-# монтируется с хоста (./models:/app/models:ro). Для обычного docker run
-# смонтируйте папку models вручную.
-RUN mkdir -p /app/data /app/models \
+# Каталог для SQLite. Владелец — непривилегированный пользователь.
+# Модель уже скопирована в /app/models из build context.
+RUN mkdir -p /app/data \
     && useradd --create-home --uid 10001 bot \
     && chown -R bot:bot /app
 

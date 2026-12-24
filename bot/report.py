@@ -154,7 +154,7 @@ def _headers(summary: dict[str, Any]) -> list[str]:
     headers = [names.get(field, field) for field in summary["columns"]]
     headers += ["Количество", "Доля от общего, %"]
     if summary["has_sentiment"]:
-        headers += ["Позитив", "Нейтрально", "Негативно", "На проверке", "Без оценки"]
+        headers += ["Позитив", "Нейтрально", "Негативно", "Без оценки"]
     return headers
 
 
@@ -172,7 +172,6 @@ def _row_cells(summary: dict[str, Any], row: dict[str, Any]) -> list[str]:
             pct(int(row.get("positive", 0))),
             pct(int(row.get("neutral", 0))),
             pct(int(row.get("negative", 0))),
-            str(row.get("review", 0)),
             str(row.get("unknown", 0)),
         ]
     return cells

@@ -24,7 +24,7 @@
 
 {% if shadow_counts %}
 <div class="note">
-  Тональность в теневом режиме (shadow): {% for key, value in shadow_counts.items() %}{{ sentiment_labels.get(key, key) }} — {{ value }}{% if not loop.last %}, {% endif %}{% endfor %}{% if shadow_review %}, на проверке — {{ shadow_review }}{% endif %}.
+  Тональность в теневом режиме (shadow): {% for key, value in shadow_counts.items() %}{{ sentiment_labels.get(key, key) }} — {{ value }}{% if not loop.last %}, {% endif %}{% endfor %}.
   Результаты сохранены, но в таблицах и экспорте не используются.
 </div>
 {% endif %}
@@ -32,7 +32,7 @@
 {% if summary.has_sentiment %}
 <div class="note">
   Тональность: классифицировано {{ summary.total_count - summary.total.unknown - summary.total.review }},
-  на проверке {{ summary.total.review }}, без оценки {{ summary.total.unknown }}.
+  без оценки {{ summary.total.unknown }}.
 </div>
 {% endif %}
 

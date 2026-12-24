@@ -2,7 +2,7 @@ x-common: &common
   build:
     context: .
     args:
-      INSTALL_ML: ${INSTALL_ML:-false}
+      INSTALL_ML: ${INSTALL_ML:-true}
   image: news-reader-bot:latest
   restart: unless-stopped
   env_file:
@@ -12,11 +12,10 @@ x-common: &common
     DATABASE_PATH: /app/data/bot.sqlite3
     TZ: ${TZ:-Europe/Moscow}
   volumes:
-    # config — для правок config.yaml; data — SQLite, файл-лог упоминаний и heartbeat;
-    # models — локальная FinRuBERT (монтируется с хоста, без скачивания из сети).
+    # config — для правок config.yaml; data — SQLite, файл-лог упоминаний и heartbeat.
+    # models/ уже внутри Docker-образа; отдельный том для неё не нужен.
     - ./config:/app/config
     - ./data:/app/data
-    - ./models:/app/models:ro
   extra_hosts:
     - "host.docker.internal:host-gateway"
   logging:

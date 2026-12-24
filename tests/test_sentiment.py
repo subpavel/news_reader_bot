@@ -112,7 +112,7 @@ def test_decision_rules() -> None:
     )
     decision = decide_sentiment(unsure, settings)
     assert decision["sentiment"] == "neutral"
-    assert decision["needs_review"] is True
+    assert decision["needs_review"] is False
 
     irrelevant = RawSentiment(
         probabilities={"positive": 0.8, "neutral": 0.1, "negative": 0.1},

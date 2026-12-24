@@ -240,7 +240,7 @@ python -m bot.web          # веб-кабинет
 - **Журнал** (`/`) — упоминания с фильтрами:
   период с/по, источник, автор, тип источника (`rss`, `google_news`, `dzen`,
   `telegram_web`, `telegram`, `forum`, `pulse`), слово из сработавших,
-  полнотекстовый поиск по тексту, тональность (в active-режиме), «на проверке»,
+  полнотекстовый поиск по тексту, тональность (в active-режиме),
   «обработано», «важно». Сортировка, пагинация; все фильтры сохраняются в URL.
 - **Сводка** (`/summary`) — группировка: по источнику, по автору, по паре
   «источник + автор», по дням; колонки «Количество», «Доля от общего, %» и
@@ -470,7 +470,7 @@ python -m bot.report --since 7d --group-by day --format xlsx --output report.xls
 - `--user-id` — ограничить одним пользователем (без него — общий журнал с
   дедупликацией по `source_id + uid`).
 - Колонки: группы, «Количество», «Доля от общего, %»; при наличии тональности
-  (в режиме `active`) — «Позитив», «Нейтрально», «Негативно», «На проверке»,
+  (в режиме `active`) — «Позитив», «Нейтрально», «Негативно»,
   «Без оценки», итоговая строка «Всего». Доля — от всех упоминаний выборки;
   проценты в тональных колонках — от классифицированных в группе.
 - В боте `/export [дней]` отправляет CSV моих упоминаний (до 5000 строк).
@@ -518,7 +518,7 @@ RULE_NEGATIVE_WORDS=критик\w*|раскритик\w*|обвин\w*|скан
 SENTIMENT_MIN_RELEVANCE=0.6
 SENTIMENT_NEG_THRESHOLD=0.7
 SENTIMENT_POS_THRESHOLD=0.7
-SENTIMENT_REVIEW_ZONE=0.6
+SENTIMENT_REVIEW_ZONE=0.6        # ниже — neutral, без пометки «на проверке»
 SENTIMENT_BREAKER_FAILS=5
 SENTIMENT_BREAKER_PAUSE_SEC=600
 SENTIMENT_MAX_CHARS=1200
@@ -539,14 +539,16 @@ SENTIMENT_PROMPT_VERSION=v1
 - `finrubert` — **локальная модель** [apkonsta/finrubert](https://huggingface.co/apkonsta/finrubert)
   (Apache-2.0, база `cointegrated/rubert-tiny2`, обучена на русском
   FinancialPhraseBank): классифицирует финансовый текст на positive/neutral/negative.
-  Модель уже лежит локально в `models/finrubert` (~120 МБ; папка не попадает
-  в git) и работает на CPU. Скачивание из Hugging Face отключено:
+  Модель лежит в `models/finrubert` (~120 МБ) и хранится в git через
+  **Git LFS**: `pytorch_model.bin` весит ~111,4 МиБ, что больше лимита GitHub
+  100 МиБ. После клона выполните `git lfs pull`; CI делает checkout с
+  `lfs: true`. Модель работает на CPU, скачивание из Hugging Face отключено:
   `HF_LOCAL_FILES_ONLY=true`, а при локальной папке дополнительно
   выставляются `HF_HUB_OFFLINE=1`/`TRANSFORMERS_OFFLINE=1`. Если файлов модели
   нет, FinRuBERT завершится ошибкой «локальная модель не найдена», без сетевого
   fallback. Для неё ставятся отдельные зависимости:
-  `pip install -r requirements-ml.txt` (torch + transformers; в Docker —
-  `INSTALL_ML=true`). Модель не оценивает релевантность АВО (relevance = 1.0):
+  `pip install -r requirements-ml.txt` (torch + transformers; в Docker
+  `INSTALL_ML=true` по умолчанию). Модель не оценивает релевантность АВО (relevance = 1.0):
   она смотрит на тональность переданного фрагмента, поэтому предсказания
   остаются тональностью финансового текста, а не специально «тональностью
   упоминания АВО». Требует валидации на размеченной выборке, как и остальные
@@ -562,7 +564,9 @@ SENTIMENT_PROMPT_VERSION=v1
 - Правила: `is_relevant < SENTIMENT_MIN_RELEVANCE` → `unknown`; иначе `negative`
   при `p_negative ≥ SENTIMENT_NEG_THRESHOLD`, `positive` при
   `p_positive ≥ SENTIMENT_POS_THRESHOLD`, иначе `neutral`; если максимальная
-  вероятность ниже `SENTIMENT_REVIEW_ZONE` — `neutral` + `needs_review=1`.
+  вероятность ниже `SENTIMENT_REVIEW_ZONE` → просто `neutral` (без пометки
+  `needs_review`: нейтральность и есть корректный результат для неуверенного
+  ответа).
 - Результаты пишутся во все копии поста, кроме строк с ручной меткой
   (`sentiment_source='manual'`). Ручная метка не перезаписывается моделью.
 - Предохранитель: после `SENTIMENT_BREAKER_FAILS` ошибок подряд провайдер
@@ -647,10 +651,11 @@ HF_LOCAL_FILES_ONLY=true
 python -m bot.sentiment --reclassify --since all --provider finrubert --force
 ```
 
-В Docker: `INSTALL_ML=true` в `.env` и `docker compose up -d --build` — в образ
-ставятся `torch`/`transformers`; локальная модель монтируется из `./models`
-в `/app/models:ro`. Без тома `models` FinRuBERT в контейнере не заработает и
-ничего скачивать не будет.
+В Docker: `INSTALL_ML=true` по умолчанию и `docker compose up -d --build` — в образ
+ставятся `torch`/`transformers`, файлы модели копируются из `models/finrubert`
+в образ (`COPY models ./models`). Отдельный том для модели не нужен. После
+клона репозитория предварительно выполните `git lfs pull`. Для облегчённого
+образа без ML можно собрать с `INSTALL_ML=false`.
 
 ### CLI
 
@@ -776,8 +781,9 @@ TELEGRAM_PROXY=socks5://127.0.0.1:1080
   (`/healthz`); ротация json-file 10 МБ × 3; `TZ` берётся из `.env`
   (`${TZ:-Europe/Moscow}`), в БД и файл-логе — UTC, отображение — местное.
 - **Тома:** `./config` (правки config.yaml), `./data` (SQLite, mentions-файлы,
-  heartbeat). Каталог `data` должен быть доступен uid 10001 (Linux). В образ
-  добавлен российский доверенный корневой сертификат для Пульса; в обычном
+  heartbeat). Каталог `data` должен быть доступен uid 10001 (Linux). Модель
+  `models/finrubert` входит в Docker-образ (файлы из Git LFS), отдельного тома не требует.
+  В образ добавлен российский доверенный корневой сертификат для Пульса; в обычном
   Linux-запуске его нужно установить в систему (см. `config/certs/`).
 - **Прокси в Docker:** `TELEGRAM_PROXY` через `env_file`; `extra_hosts` —
   `host.docker.internal:host-gateway`.
@@ -829,7 +835,7 @@ bot/
 └── sources/           rss, telegram_web, telegram_bot, forum, pulse
 tests/                 pytest (109)
 config/                config.yaml, keywords.txt, sources.example.yaml
-models/                локальная FinRuBERT (не в git; в Docker монтируется)
+models/                FinRuBERT (Git LFS; копируется в Docker-образ)
 .github/workflows/     pytest + сборка Docker-образа
 run.sh, run.bat        локальный запуск бота/сборщика
 Dockerfile, docker-compose.yml

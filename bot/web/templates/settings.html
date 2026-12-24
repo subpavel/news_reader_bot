@@ -159,7 +159,7 @@
         <label>Порог позитива
           <input type="number" name="pos_threshold" min="0" max="1" step="0.05" value="{{ sentiment.sentiment_pos_threshold }}">
         </label>
-        <label>Зона проверки
+        <label>Порог уверенности (ниже — neutral)
           <input type="number" name="review_zone" min="0" max="1" step="0.05" value="{{ sentiment.sentiment_review_zone }}">
         </label>
         <label>Максимум символов
