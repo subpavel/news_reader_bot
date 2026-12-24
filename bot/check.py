@@ -11,14 +11,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import ssl
 import sys
 
 import aiohttp
-import certifi
 
 from .config import ConfigError, load_settings
 from .keywords import KeywordMatcher, read_keyword_lines
+from .net import build_ssl_context
 from .sources import build_source
 from .storage import Storage
 
@@ -64,7 +63,7 @@ async def check(user_id: int | None, source_id: str | None, full: bool) -> int:
 
     async with aiohttp.ClientSession(
         headers={"User-Agent": settings.user_agent},
-        connector=aiohttp.TCPConnector(ssl=ssl.create_default_context(cafile=certifi.where())),
+        connector=aiohttp.TCPConnector(ssl=build_ssl_context()),
     ) as session:
         for source in sources:
             if source.cfg.type == "telegram":

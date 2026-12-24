@@ -156,6 +156,20 @@ async def test_service_stores_result_and_respects_manual(workdir: Path) -> None:
             again = await service.classify(item, ["АВО"])
             assert again["sentiment_source"] == "rule"
 
+            # копия, сохранённая у другого пользователя позже, получает ту же метку
+            await storage.touch_user(2)
+            await storage.save_post(2, item, ["АВО"])
+            cursor = await storage.db.execute(
+                "SELECT sentiment FROM posts WHERE user_id = 2 AND source_id = 'src' AND uid = '1'"
+            )
+            assert (await cursor.fetchone())["sentiment"] is None
+            await service.classify(item, ["АВО"])
+            cursor = await storage.db.execute(
+                "SELECT sentiment FROM posts WHERE user_id = 2 AND source_id = 'src' AND uid = '1'"
+            )
+            copy = await cursor.fetchone()
+            assert copy["sentiment"] == "negative"
+
             # ручная метка имеет приоритет и не перезаписывается
             await storage.update_sentiment(
                 "src", "1", {"sentiment": "positive", "sentiment_source": "manual"}

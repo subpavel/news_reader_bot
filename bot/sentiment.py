@@ -13,7 +13,6 @@ import csv
 import json
 import logging
 import re
-import ssl
 import sys
 import time
 from dataclasses import dataclass, field
@@ -22,10 +21,10 @@ from pathlib import Path
 from typing import Any
 
 import aiohttp
-import certifi
 
 from .config import ConfigError, AppSettings, load_settings
 from .models import NewsItem
+from .net import build_ssl_context
 from .report import parse_since
 from .storage import Storage, iso, utcnow
 
@@ -488,9 +487,7 @@ class SentimentService:
             self._own_session = True
             self._session = aiohttp.ClientSession(
                 headers={"User-Agent": self.settings.user_agent},
-                connector=aiohttp.TCPConnector(
-                    ssl=ssl.create_default_context(cafile=certifi.where())
-                ),
+                connector=aiohttp.TCPConnector(ssl=build_ssl_context()),
             )
 
     async def close(self) -> None:
@@ -576,6 +573,24 @@ class SentimentService:
         node = self.providers.get(provider)
         return node.model if node is not None else ""
 
+    def _fields_from_existing(self, existing: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "sentiment": existing.get("sentiment"),
+            "sentiment_p_positive": existing.get("sentiment_p_positive"),
+            "sentiment_p_neutral": existing.get("sentiment_p_neutral"),
+            "sentiment_p_negative": existing.get("sentiment_p_negative"),
+            "sentiment_confidence": existing.get("sentiment_confidence"),
+            "sentiment_relevant_p": existing.get("sentiment_relevant_p"),
+            "sentiment_source": existing.get("sentiment_source"),
+            "sentiment_provider": existing.get("sentiment_provider"),
+            "sentiment_model": existing.get("sentiment_model"),
+            "sentiment_prompt_version": existing.get("sentiment_prompt_version"),
+            "sentiment_raw": existing.get("sentiment_raw"),
+            "sentiment_cost_rub": existing.get("sentiment_cost_rub"),
+            "sentiment_at": existing.get("sentiment_at"),
+            "sentiment_needs_review": 1 if existing.get("sentiment_needs_review") else 0,
+        }
+
     async def classify(
         self, item: NewsItem, matched: list[str] | None = None, *, force: bool = False
     ) -> dict[str, Any]:
@@ -585,13 +600,17 @@ class SentimentService:
         async with lock:
             existing = await self.storage.sentiment_for(item.source_id, item.uid)
             if existing and existing.get("sentiment_source") == "manual":
+                # Новая копия у другого пользователя могла появиться позже —
+                # досылаем ей уже готовую ручную метку.
+                await self.storage.update_sentiment(
+                    item.source_id, item.uid, self._fields_from_existing(existing)
+                )
                 return existing
-            if (
-                existing
-                and not force
-                and existing.get("sentiment_source")
-            ):
-                # Уже классифицировано (в т.ч. unknown) — не тратим повторный запрос.
+            if existing and not force and existing.get("sentiment_source"):
+                # Уже классифицировано: копии, сохранённые позже, получают ту же метку.
+                await self.storage.update_sentiment(
+                    item.source_id, item.uid, self._fields_from_existing(existing)
+                )
                 return existing
 
             state = build_state(item, matched, self.settings)

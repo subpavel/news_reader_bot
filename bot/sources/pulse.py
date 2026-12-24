@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import urllib.parse
 from datetime import datetime, timezone
@@ -17,15 +18,65 @@ from typing import Any
 
 import aiohttp
 
-from ..config import SourceConfig
 from ..config import AppSettings
 from ..models import NewsItem
 from .base import BaseSource, SourceError
 
 PULSE_BASE = "https://www.tbank.ru/api/invest-gw/social/v1/"
-PULSE_WEB_BASE = "https://www.tbank.ru/api/invest-gw/social/v1/"
-PARAMS = {"appName": "invest", "origin": "web", "platform": "web"}
+PULSE_SITE = "https://www.tbank.ru"
+PULSE_PARAMS = {"appName": "invest", "origin": "web", "platform": "web"}
 _MD_RE = re.compile(r"\*\*|__")
+_STATE_RE = re.compile(
+    r'<script id="__TRAMVAI_CHILD_STATE__" type="application/json">(.*?)</script>',
+    re.DOTALL,
+)
+
+
+def _find_key(data: Any, key: str) -> Any:
+    if isinstance(data, dict):
+        if key in data:
+            return data[key]
+        for value in data.values():
+            found = _find_key(value, key)
+            if found is not None:
+                return found
+    elif isinstance(data, list):
+        for value in data:
+            found = _find_key(value, key)
+            if found is not None:
+                return found
+    return None
+
+
+def parse_pulse_hashtag_id(html_text: str, title: str) -> str | None:
+    """Достаёт UUID хэштега из __TRAMVAI_CHILD_STATE__ страницы Пульса."""
+    match = _STATE_RE.search(html_text or "")
+    if not match:
+        return None
+    try:
+        data = json.loads(match.group(1))
+    except json.JSONDecodeError:
+        return None
+    hashtags = _find_key(data, "investSocialHashtags")
+    if not isinstance(hashtags, dict) or not hashtags:
+        return None
+    wanted = title.strip().lstrip("#").casefold()
+    first_id: str | None = None
+    for key, value in hashtags.items():
+        if not isinstance(value, dict):
+            continue
+        candidate_id = value.get("id")
+        if not candidate_id:
+            continue
+        if first_id is None:
+            first_id = str(candidate_id)
+        variants = {
+            str(value.get("title") or "").casefold(),
+            urllib.parse.unquote(str(key)).casefold(),
+        }
+        if wanted in variants:
+            return str(candidate_id)
+    return first_id
 
 
 def _parse_datetime(value: Any) -> datetime | None:
@@ -46,6 +97,7 @@ class PulseSource(BaseSource):
 
     async def fetch(self, session: aiohttp.ClientSession) -> list[NewsItem]:
         limit = min(self.max_items, 30)
+        hashtag_title: str | None = None
         if self.cfg.username:
             nickname = str(self.cfg.username).lstrip("@")
             profile = await self._get(
@@ -69,18 +121,67 @@ class PulseSource(BaseSource):
             )
             default_nickname = nickname
         elif self.cfg.query:
-            ticker = str(self.cfg.query).strip().lstrip("$").upper()
-            payload = await self._get(
-                session,
-                f"post/instrument/{urllib.parse.quote(ticker, safe='')}",
-                {"limit": limit},
-            )
-            default_nickname = ""
+            raw_query = str(self.cfg.query).strip()
+            if raw_query.startswith("#"):
+                hashtag_title = raw_query.lstrip("#").strip()
+                if not hashtag_title:
+                    raise SourceError(f"источник {self.id}: пустой хэштег")
+                hashtag_id = await self._resolve_hashtag(session, hashtag_title)
+                payload = await self._get(
+                    session,
+                    f"post/hashtag/{urllib.parse.quote(hashtag_id, safe='')}",
+                    {"limit": limit},
+                )
+                default_nickname = ""
+            else:
+                ticker = raw_query.lstrip("$").upper()
+                payload = await self._get(
+                    session,
+                    f"post/instrument/{urllib.parse.quote(ticker, safe='')}",
+                    {"limit": limit},
+                )
+                default_nickname = ""
         else:
-            raise SourceError(f"источник {self.id}: укажите username профиля или query (тикер)")
+            raise SourceError(
+                f"источник {self.id}: укажите username профиля, query-тикер или query-хэштег (#АВО)"
+            )
         if payload is None:
             raise SourceError(f"Пульс: пустой ответ для источника {self.id}")
-        return self._parse_posts(payload.get("items") or [], default_nickname)[: self.max_items]
+        items = self._parse_posts(payload.get("items") or [], default_nickname)[: self.max_items]
+        if hashtag_title:
+            # Пост из ленты хэштега считаем упоминанием АВО, даже если в тексте
+            # самого слова нет — хэштег является частью публикации.
+            tag = "#" + hashtag_title
+            for item in items:
+                item.text = (item.text + "\n" + tag)[:8000]
+        return items
+
+    async def _resolve_hashtag(
+        self, session: aiohttp.ClientSession, title: str
+    ) -> str:
+        url = (
+            f"{PULSE_SITE}/invest/social/hashtag/"
+            f"{urllib.parse.quote(title, safe='')}/"
+        )
+        try:
+            async with session.get(
+                url,
+                headers={"Accept": "text/html,application/xhtml+xml"},
+                timeout=aiohttp.ClientTimeout(total=self.settings.http_timeout),
+            ) as response:
+                if response.status >= 400:
+                    raise SourceError(f"Пульс: HTTP {response.status} для хэштега #{title}")
+                html_text = await response.text(errors="replace")
+        except SourceError:
+            raise
+        except Exception as exc:
+            raise SourceError(
+                f"Пульс: не удалось открыть хэштег #{title}: {type(exc).__name__}: {exc}"
+            ) from exc
+        hashtag_id = parse_pulse_hashtag_id(html_text, title)
+        if not hashtag_id:
+            raise SourceError(f"Пульс: хэштег #{title} не найден")
+        return hashtag_id
 
     async def _get(
         self,
@@ -89,7 +190,7 @@ class PulseSource(BaseSource):
         params: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         url = PULSE_BASE + path
-        query = dict(PARAMS)
+        query = dict(PULSE_PARAMS)
         if params:
             query.update({key: str(value) for key, value in params.items()})
         try:

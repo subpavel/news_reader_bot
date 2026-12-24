@@ -322,9 +322,10 @@ python -m bot.web          # веб-кабинет
   Слов про дефолты, ФНС, аресты и другие темы в дефолтах нет.
 - **Источники:** `config/config.yaml` → `sources`: Google News с явным запросом
   `"АВО" when:7d`, Дзен с `"АВО"`, Telegram-чат Good Bonds, Интерфакс, РБК,
-  Ведомости, Коммерсантъ, Frank Media, Банк России, Smart-Lab. Google News и
-  Дзен с явным запросом дают точную выдачу (OR-запрос по всем словам размывает
-  результаты).
+  Ведомости, Коммерсантъ, Frank Media, Банк России, Smart-Lab, официальный
+  профиль Пульса `bondholders.official` и лента хэштега `#АВО` в Пульсе.
+  Google News и Дзен с явным запросом дают точную выдачу (OR-запрос по всем
+  словам размывает результаты).
 - **Важно:** файлы `config/config.yaml` и `config/keywords.txt` — стартовые
   значения для **новых** пользователей. Уже существующим настройки меняются
   через `/keywords`, `/sources`, `/settings`, `/add_*`, `/import_*` (или, для
@@ -355,7 +356,7 @@ python -m bot.web          # веб-кабинет
 | `telegram_web` | публичный канал через `t.me/s/<канал>` | `username` |
 | `telegram` | чат/канал/форум через Bot API | `chat_id` или `username` |
 | `forum` | веб-форум: RSS или HTML с селекторами | `url`; для HTML — `item_selector` и др. |
-| `pulse` | Пульс Т-Инвестиций (best-effort) | `query` (тикер) или `username` (ник профиля) |
+| `pulse` | Пульс Т-Инвестиций (best-effort) | `query` (тикер или `#хэштег`) или `username` (ник профиля) |
 
 Как изменять свои источники:
 
@@ -382,9 +383,17 @@ privacy mode). История чата недоступна — бот види�
 не мониторятся; публичные каналы через `t.me/s` продолжают работать.
 
 **Пульс:** публичный JSON API веб-версии
-(`/api/invest-gw/social/v1/…`, без входа); источник помечен как неполный и
-может сломаться при изменении API — тогда он штатно падает, остальные
-источники работают. Профили, скрытые автором, пропускаются.
+(`/api/invest-gw/social/v1/…`, без входа). Поддерживаются три режима:
+`username` — посты профиля (например, `bondholders.official`), `query: SBER` —
+лента тикера, `query: "#АВО"` — лента хэштега (UUID хэштега берётся из
+публичной страницы `/invest/social/hashtag/…/`). Для ленты хэштега его метка
+добавляется к тексту поста, чтобы срабатывало слово `АВО`. Источник помечен
+как неполный и может сломаться при изменении API — тогда он штатно падает,
+остальные источники работают. Профили, скрытые автором, пропускаются.
+Для tbank.ru используется российский доверенный корневой сертификат: на Windows
+он берётся из системного хранилища, в Docker добавлен в образ
+(`config/certs/russian_trusted_root_ca.crt`), а к нему через `build_ssl_context`
+добавляются сертификаты certifi.
 
 ### Импорт
 
@@ -652,7 +661,9 @@ TELEGRAM_PROXY=socks5://127.0.0.1:1080
   (`/healthz`); ротация json-file 10 МБ × 3; `TZ` берётся из `.env`
   (`${TZ:-Europe/Moscow}`), в БД и файл-логе — UTC, отображение — местное.
 - **Тома:** `./config` (правки config.yaml), `./data` (SQLite, mentions-файлы,
-  heartbeat). Каталог `data` должен быть доступен uid 10001 (Linux).
+  heartbeat). Каталог `data` должен быть доступен uid 10001 (Linux). В образ
+  добавлен российский доверенный корневой сертификат для Пульса; в обычном
+  Linux-запуске его нужно установить в систему (см. `config/certs/`).
 - **Прокси в Docker:** `TELEGRAM_PROXY` через `env_file`; `extra_hosts` —
   `host.docker.internal:host-gateway`.
 - **Обратный прокси и HTTPS** для веб-кабинета: Caddy/nginx терминируют TLS и
@@ -669,7 +680,7 @@ TELEGRAM_PROXY=socks5://127.0.0.1:1080
 
 ```bash
 pip install -r requirements-dev.txt
-pytest -q                       # 99 тестов
+pytest -q                       # 101 тест
 python -m bot.check             # источники по умолчанию и слова из файла
 python -m bot.check --user-id 123456789
 python -m bot.check --source dzen --full
@@ -701,7 +712,7 @@ bot/
 ├── timeutil.py        часовые пояса с fallback
 ├── web/               FastAPI-приложение, шаблоны, статика, фильтры/запросы
 └── sources/           rss, telegram_web, telegram_bot, forum, pulse
-tests/                 pytest (99)
+tests/                 pytest (101)
 config/                config.yaml, keywords.txt, sources.example.yaml
 .github/workflows/     pytest + сборка Docker-образа
 run.sh, run.bat        локальный запуск бота/сборщика

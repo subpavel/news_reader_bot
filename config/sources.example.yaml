@@ -13,7 +13,7 @@
 #   enabled       true/false, по умолчанию true
 #   url           для rss и forum — адрес ленты или страницы
 #   query         для google_news / dzen — поисковый запрос (пусто = из ключевых слов);
-#                 для pulse — тикер (например, SBER)
+#                 для pulse — тикер (SBER) или хэштег (#АВО)
 #   username      для telegram_web — имя публичного канала; для telegram — @username;
 #                 для pulse — ник профиля Пульса
 #   chat_id       для telegram — id чата или @username
@@ -87,4 +87,10 @@ sources: []
 #   type: pulse
 #   title: Пульс · SBER
 #   query: SBER
+#   interval_sec: 900
+#
+# - id: example-pulse-hashtag
+#   type: pulse
+#   title: Пульс · #АВО
+#   query: "#АВО"
 #   interval_sec: 900

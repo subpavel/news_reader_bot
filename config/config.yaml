@@ -150,5 +150,22 @@ sources:
     interval_sec: 900
     max_items: 40
 
+  # --- Пульс Т-Инвестиций (best-effort, публичный JSON API) ----------------
+  - id: pulse-bondholders
+    type: pulse
+    title: "Пульс · АВО"
+    # Официальный профиль АВО: bondholders.official.
+    username: bondholders.official
+    interval_sec: 900
+    max_items: 20
+
+  - id: pulse-hashtag-avo
+    type: pulse
+    title: "Пульс · #АВО"
+    # Лента хэштега #АВО: посты других авторов с этим хэштегом.
+    query: "#АВО"
+    interval_sec: 900
+    max_items: 30
+
   # Добавить свой источник: скопируйте блок и укажите уникальный id.
-  # Другие типы источников (Telegram-канал, Google News) описаны в README.
+  # Другие типы источников (Telegram-канал, форум, Пульс) описаны в README.

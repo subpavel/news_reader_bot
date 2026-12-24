@@ -20,6 +20,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY bot ./bot
 COPY config ./config
 
+# Российский доверенный корневой сертификат нужен для tbank.ru/Пульса.
+# build_ssl_context() добавляет к системному хранилищу ещё и certifi.
+RUN cp config/certs/russian_trusted_root_ca.crt \
+       /usr/local/share/ca-certificates/russian_trusted_root_ca.crt \
+    && update-ca-certificates
+
 # Каталог для SQLite. Владелец — непривилегированный пользователь.
 RUN mkdir -p /app/data \
     && useradd --create-home --uid 10001 bot \

@@ -824,6 +824,7 @@ class Storage:
             "sentiment_provider": row["sentiment_provider"],
             "sentiment_model": row["sentiment_model"],
             "sentiment_prompt_version": row["sentiment_prompt_version"],
+            "sentiment_raw": row["sentiment_raw"],
             "sentiment_cost_rub": row["sentiment_cost_rub"],
             "sentiment_at": row["sentiment_at"],
             "sentiment_needs_review": bool(row["sentiment_needs_review"]),

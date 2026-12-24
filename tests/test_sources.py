@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from bot.config import AppSettings, SourceConfig, TelegramSettings
 from bot.keywords import KeywordMatcher
 from bot.sources.forum import ForumSource, parse_forum_date
-from bot.sources.pulse import PulseSource
+from bot.sources.pulse import PulseSource, parse_pulse_hashtag_id
 from bot.sources.rss import DzenSource, GoogleNewsSource, RssSource
 from bot.sources.telegram_bot import TelegramSource
 from bot.sources.telegram_web import TelegramWebSource
@@ -292,3 +292,35 @@ def test_pulse_and_forum_require_fields() -> None:
         SourceConfig(id="pulse", type="pulse")
     with pytest.raises(ValidationError):
         SourceConfig(id="forum", type="forum")
+
+def test_pulse_hashtag_state_parsing() -> None:
+    state = {
+        "social-hashtagpage@1": {
+            "investSocialHashtags": {
+                "%D0%90%D0%92%D0%9E": {
+                    "id": "ecd76229-d4a4-4daf-925e-0bee8b6ef468",
+                    "title": "аво",
+                    "mentionsCount": 11,
+                }
+            }
+        }
+    }
+    import json
+    html = (
+        '<html><script id="__TRAMVAI_CHILD_STATE__" type="application/json">'
+        + json.dumps(state, ensure_ascii=False)
+        + "</script></html>"
+    )
+    assert parse_pulse_hashtag_id(html, "АВО") == "ecd76229-d4a4-4daf-925e-0bee8b6ef468"
+    assert parse_pulse_hashtag_id(html, "аво") == "ecd76229-d4a4-4daf-925e-0bee8b6ef468"
+    assert parse_pulse_hashtag_id("<html></html>", "АВО") is None
+    assert parse_pulse_hashtag_id(
+        '<script id="__TRAMVAI_CHILD_STATE__" type="application/json">{bad</script>',
+        "АВО",
+    ) is None
+
+
+def test_pulse_hashtag_source_config() -> None:
+    cfg = SourceConfig(id="pulse-hashtag", type="pulse", query="#АВО")
+    assert cfg.type == "pulse"
+    assert cfg.query == "#АВО"

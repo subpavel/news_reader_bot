@@ -5,18 +5,17 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
-import ssl
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 import aiohttp
-import certifi
 
 from .bootstrap import seed_user_defaults
 from .config import AppSettings, SourceConfig
 from .keywords import KeywordMatcher
 from .mentions_log import MentionsLog
 from .models import NewsItem
+from .net import build_ssl_context
 from .notifier import Notifier
 from .sentiment import SentimentService
 from .sources import BaseSource, SourceError, TelegramSource, build_source
@@ -108,7 +107,7 @@ class Monitor:
         self._session = aiohttp.ClientSession(
             headers={"User-Agent": self.settings.user_agent},
             timeout=aiohttp.ClientTimeout(total=self.settings.http_timeout),
-            connector=aiohttp.TCPConnector(ssl=ssl.create_default_context(cafile=certifi.where())),
+            connector=aiohttp.TCPConnector(ssl=build_ssl_context()),
         )
         self._stop.clear()
         await self.sync_users(force=True)
