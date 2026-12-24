@@ -1,0 +1,6 @@
+# Опциональные зависимости локальной модели тональности apkonsta/finrubert.
+# Устанавливаются отдельно: pip install -r requirements-ml.txt
+# (тяжёлые: ~150+ МБ; в базовый образ не входят без INSTALL_ML=true).
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.16.0
+transformers==5.27.1

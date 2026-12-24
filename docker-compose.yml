@@ -1,5 +1,8 @@
 x-common: &common
-  build: .
+  build:
+    context: .
+    args:
+      INSTALL_ML: ${INSTALL_ML:-false}
   image: news-reader-bot:latest
   restart: unless-stopped
   env_file:

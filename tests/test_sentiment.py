@@ -9,9 +9,11 @@ from bot.sentiment import (
     BaseProvider,
     RawSentiment,
     RuleProvider,
+    SentimentProviderError,
     SentimentService,
     _metrics,
     decide_sentiment,
+    map_label_probabilities,
     parse_jev_response,
     parse_llm_content,
 )
@@ -251,3 +253,10 @@ def test_evaluate_metrics() -> None:
     assert metrics["accuracy"] == 0.6
     assert metrics["per_class"]["negative"]["recall"] == 0.5
     assert metrics["confusion"]["negative"]["neutral"] == 1
+
+def test_map_finrubert_labels() -> None:
+    labels = {0: "positive", 1: "negative", 2: "neutral"}
+    mapped = map_label_probabilities(labels, [0.1, 0.7, 0.2])
+    assert mapped == {"positive": 0.1, "negative": 0.7, "neutral": 0.2}
+    with pytest.raises(SentimentProviderError):
+        map_label_probabilities({0: "LABEL_0"}, [0.5])

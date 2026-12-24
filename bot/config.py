@@ -279,7 +279,9 @@ class AppSettings(BaseModel):
     # Тональность (опциональный слой, по умолчанию выключен).
     sentiment_enabled: bool = False
     sentiment_mode: Literal["off", "shadow", "active"] = "shadow"
-    sentiment_provider: Literal["jev", "llm", "rule", "manual", "none"] = "jev"
+    sentiment_provider: Literal[
+        "jev", "llm", "rule", "manual", "none", "finrubert"
+    ] = "jev"
     sentiment_fallback_chain: str = "jev,llm,rule,manual"
     jev_base_url: str = "https://api.aitunnel.ru/v1/decisions"
     jev_api_key: str = ""
@@ -292,6 +294,14 @@ class AppSettings(BaseModel):
     llm_temperature: float = 0.0
     llm_timeout_sec: int = 30
     llm_max_retries: int = 2
+    # Локальная модель FinRuBERT (apkonsta/finrubert) — провайдер finrubert.
+    hf_model: str = "apkonsta/finrubert"
+    hf_cache_dir: str = "data/huggingface"
+    hf_device: str = "cpu"
+    hf_max_length: int = 512
+    hf_timeout_sec: int = 60
+    hf_local_files_only: bool = False
+    hf_token: str = ""
     sentiment_min_relevance: float = 0.6
     sentiment_neg_threshold: float = 0.7
     sentiment_pos_threshold: float = 0.7
@@ -450,6 +460,10 @@ def _apply_env_overrides(raw: dict[str, Any]) -> dict[str, Any]:
         ("LLM_BASE_URL", "llm_base_url"),
         ("LLM_API_KEY", "llm_api_key"),
         ("LLM_MODEL", "llm_model"),
+        ("HF_MODEL", "hf_model"),
+        ("HF_CACHE_DIR", "hf_cache_dir"),
+        ("HF_DEVICE", "hf_device"),
+        ("HF_TOKEN", "hf_token"),
         ("SENTIMENT_PROMPT_VERSION", "sentiment_prompt_version"),
     ):
         if env.get(env_name) is not None:
@@ -460,6 +474,9 @@ def _apply_env_overrides(raw: dict[str, Any]) -> dict[str, Any]:
         ("LLM_TEMPERATURE", "llm_temperature", float),
         ("LLM_TIMEOUT_SEC", "llm_timeout_sec", int),
         ("LLM_MAX_RETRIES", "llm_max_retries", int),
+        ("HF_MAX_LENGTH", "hf_max_length", int),
+        ("HF_TIMEOUT_SEC", "hf_timeout_sec", int),
+        ("HF_LOCAL_FILES_ONLY", "hf_local_files_only", _as_bool),
         ("SENTIMENT_MIN_RELEVANCE", "sentiment_min_relevance", float),
         ("SENTIMENT_NEG_THRESHOLD", "sentiment_neg_threshold", float),
         ("SENTIMENT_POS_THRESHOLD", "sentiment_pos_threshold", float),

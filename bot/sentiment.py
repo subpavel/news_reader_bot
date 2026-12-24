@@ -10,10 +10,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import csv
+import importlib.util
 import json
 import logging
 import re
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -182,6 +184,29 @@ def parse_llm_content(content: str) -> RawSentiment:
         raw=json.dumps(data, ensure_ascii=False)[:30000],
         evidence=str(data.get("evidence") or "")[:1000],
     )
+
+
+def map_label_probabilities(
+    id2label: dict[Any, Any], probabilities: list[float]
+) -> dict[str, float]:
+    """Приводит выходы модели к меткам positive/neutral/negative."""
+    result: dict[str, float] = {}
+    for index, probability in enumerate(probabilities):
+        label = id2label.get(index)
+        if label is None:
+            label = id2label.get(str(index), str(index))
+        key = str(label).strip().lower()
+        if key not in {"positive", "neutral", "negative"}:
+            raise SentimentProviderError(
+                f"FinRuBERT: неизвестная метка модели {label!r}"
+            )
+        result[key] = float(probability)
+    missing = {"positive", "neutral", "negative"} - result.keys()
+    if missing:
+        raise SentimentProviderError(
+            "FinRuBERT: в модели нет меток " + ", ".join(sorted(missing))
+        )
+    return result
 
 
 def decide_sentiment(raw: RawSentiment, settings: AppSettings) -> dict[str, Any]:
@@ -403,10 +428,133 @@ class RuleProvider(BaseProvider):
         )
 
 
+class FinRuBertProvider(BaseProvider):
+    """Локальная модель apkonsta/finrubert (Apache-2.0): тональность финтекста."""
+
+    name = "finrubert"
+
+    def __init__(self, settings: AppSettings) -> None:
+        super().__init__(settings)
+        self._tokenizer = None
+        self._model = None
+        self._device = "cpu"
+        self._load_lock = threading.Lock()
+        self._infer_lock = threading.Lock()
+
+    @property
+    def model(self) -> str:
+        return self.settings.hf_model
+
+    def ready(self) -> bool:
+        return (
+            bool(self.settings.hf_model)
+            and importlib.util.find_spec("torch") is not None
+            and importlib.util.find_spec("transformers") is not None
+        )
+
+    def retries(self) -> int:
+        return 0
+
+    def _load(self) -> None:
+        with self._load_lock:
+            if self._model is not None and self._tokenizer is not None:
+                return
+            try:
+                from transformers import AutoModelForSequenceClassification, AutoTokenizer
+            except Exception as exc:  # pragma: no cover - зависит от окружения
+                raise SentimentProviderError(
+                    "FinRuBERT недоступна: установите torch и transformers "
+                    "(pip install -r requirements-ml.txt)"
+                ) from exc
+            cache_dir = (
+                str(self.settings.resolve_path(self.settings.hf_cache_dir))
+                if self.settings.hf_cache_dir
+                else None
+            )
+            kwargs: dict[str, Any] = {
+                "cache_dir": cache_dir,
+                "local_files_only": self.settings.hf_local_files_only,
+            }
+            if self.settings.hf_token:
+                kwargs["token"] = self.settings.hf_token
+            try:
+                logger.info(
+                    "Загружаю локальную модель %s (device=%s)…",
+                    self.settings.hf_model,
+                    self.settings.hf_device,
+                )
+                tokenizer = AutoTokenizer.from_pretrained(self.settings.hf_model, **kwargs)
+                model = AutoModelForSequenceClassification.from_pretrained(
+                    self.settings.hf_model, **kwargs
+                )
+                device = str(self.settings.hf_device or "cpu")
+                model.to(device)
+                model.eval()
+                self._tokenizer = tokenizer
+                self._model = model
+                self._device = device
+                logger.info("FinRuBERT загружена (device=%s)", device)
+            except Exception as exc:
+                raise SentimentProviderError(
+                    f"FinRuBERT не загружена: {type(exc).__name__}: {exc}"
+                ) from exc
+
+    def _classify_sync(self, text: str) -> RawSentiment:
+        self._load()
+        import torch
+
+        tokenizer = self._tokenizer
+        model = self._model
+        with self._infer_lock:
+            try:
+                inputs = tokenizer(
+                    text,
+                    return_tensors="pt",
+                    truncation=True,
+                    max_length=self.settings.hf_max_length,
+                )
+                if self._device != "cpu":
+                    inputs = {
+                        key: value.to(self._device) for key, value in inputs.items()
+                    }
+                with torch.no_grad():
+                    logits = model(**inputs).logits[0]
+                probabilities = torch.softmax(logits, dim=-1).tolist()
+            except Exception as exc:
+                raise SentimentProviderError(
+                    f"Ошибка инференса FinRuBERT: {type(exc).__name__}: {exc}"
+                ) from exc
+        ids = getattr(model.config, "id2label", {}) or {}
+        mapped = map_label_probabilities(ids, probabilities)
+        confidence = max(mapped.values())
+        best = max(mapped, key=mapped.get)
+        return RawSentiment(
+            probabilities=mapped,
+            confidence=confidence,
+            relevant=1.0,
+            cost_rub=0.0,
+            raw=json.dumps({"probabilities": mapped, "labels": ids}, ensure_ascii=False)[
+                :30000
+            ],
+            evidence=f"finrubert:{best}",
+        )
+
+    async def classify(
+        self, state: dict[str, Any], session: aiohttp.ClientSession
+    ) -> RawSentiment:
+        text = " ".join(
+            str(state.get(key) or "") for key in ("title", "text")
+        ).strip()
+        if not text:
+            raise SentimentProviderError("FinRuBERT: пустой текст")
+        return await asyncio.to_thread(self._classify_sync, text)
+
+
 PROVIDER_CLASSES: dict[str, type[BaseProvider]] = {
     "jev": JevProvider,
     "llm": LlmProvider,
     "rule": RuleProvider,
+    "finrubert": FinRuBertProvider,
 }
 
 
@@ -697,7 +845,10 @@ async def _run_reclassify(args: argparse.Namespace) -> int:
         return 2
     provider = (args.provider or settings.sentiment_provider).strip().lower()
     if provider not in PROVIDER_CLASSES:
-        print("Провайдер должен быть одним из: jev, llm, rule", file=sys.stderr)
+        print(
+            "Провайдер должен быть одним из: jev, llm, rule, finrubert",
+            file=sys.stderr,
+        )
         return 2
     settings = settings.model_copy(update={"sentiment_enabled": True, "sentiment_provider": provider})
     try:

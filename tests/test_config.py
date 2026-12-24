@@ -124,3 +124,20 @@ def test_invalid_sentiment_provider_is_config_error(
     monkeypatch.setenv("SENTIMENT_PROVIDER", "unknown")
     with pytest.raises(ConfigError):
         load_settings(isolated_config, require_token=False)
+
+def test_hf_env_overrides(
+    isolated_config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ENABLE_TELEGRAM", "false")
+    monkeypatch.setenv("HF_MODEL", "local/model")
+    monkeypatch.setenv("HF_CACHE_DIR", "models")
+    monkeypatch.setenv("HF_DEVICE", "cpu")
+    monkeypatch.setenv("HF_MAX_LENGTH", "256")
+    monkeypatch.setenv("HF_LOCAL_FILES_ONLY", "true")
+    monkeypatch.setenv("SENTIMENT_PROVIDER", "finrubert")
+    settings = load_settings(isolated_config, require_token=False)
+    assert settings.sentiment_provider == "finrubert"
+    assert settings.hf_model == "local/model"
+    assert settings.hf_cache_dir == "models"
+    assert settings.hf_max_length == 256
+    assert settings.hf_local_files_only is True

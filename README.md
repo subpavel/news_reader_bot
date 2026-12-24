@@ -481,7 +481,7 @@ python -m bot.report --since 7d --group-by day --format xlsx --output report.xls
 ```env
 SENTIMENT_ENABLED=false
 SENTIMENT_MODE=shadow            # off | shadow | active
-SENTIMENT_PROVIDER=jev           # jev | llm | rule | manual | none
+SENTIMENT_PROVIDER=jev           # jev | llm | rule | finrubert | manual | none
 SENTIMENT_FALLBACK_CHAIN=jev,llm,rule,manual
 JEV_BASE_URL=https://api.aitunnel.ru/v1/decisions
 JEV_API_KEY=
@@ -494,6 +494,14 @@ LLM_MODEL=
 LLM_TEMPERATURE=0
 LLM_TIMEOUT_SEC=30
 LLM_MAX_RETRIES=2
+# Локальная модель FinRuBERT (нужны torch и transformers из requirements-ml.txt)
+HF_MODEL=apkonsta/finrubert
+HF_CACHE_DIR=data/huggingface
+HF_DEVICE=cpu
+HF_MAX_LENGTH=512
+HF_TIMEOUT_SEC=60
+HF_LOCAL_FILES_ONLY=false
+HF_TOKEN=
 SENTIMENT_MIN_RELEVANCE=0.6
 SENTIMENT_NEG_THRESHOLD=0.7
 SENTIMENT_POS_THRESHOLD=0.7
@@ -513,6 +521,18 @@ SENTIMENT_PROMPT_VERSION=v1
   json_object`, `temperature=0`; ожидается JSON с `relevant`, `sentiment`,
   `confidence`, `probabilities`, `evidence`.
 - `rule` — словарный классификатор без внешнего API.
+- `finrubert` — **локальная модель** [apkonsta/finrubert](https://huggingface.co/apkonsta/finrubert)
+  (Apache-2.0, база `cointegrated/rubert-tiny2`, обучена на русском
+  FinancialPhraseBank): классифицирует финансовый текст на positive/neutral/negative.
+  Модель скачивается один раз в `HF_CACHE_DIR` (`data/huggingface`, ~230 МБ;
+  этим каталог не попадает в git) и работает на CPU; интернет после скачивания
+  не нужен (`HF_LOCAL_FILES_ONLY=true`). Для неё ставятся отдельные зависимости:
+  `pip install -r requirements-ml.txt` (torch + transformers; в Docker —
+  `INSTALL_ML=true`). Модель не оценивает релевантность АВО (relevance = 1.0):
+  она смотрит на тональность переданного фрагмента, поэтому предсказания
+  остаются тональностью финансового текста, а не специально «тональностью
+  упоминания АВО». Требует валидации на размеченной выборке, как и остальные
+  провайдеры.
 - `manual` — только ручная разметка в веб-кабинете; автоматической обработки нет.
 - `none` — тональность выключена.
 - Цепочка `SENTIMENT_FALLBACK_CHAIN`: при ошибке/недоступности провайдера запрос
@@ -540,6 +560,31 @@ SENTIMENT_PROMPT_VERSION=v1
 - `active`: тональность отображается в журнале, карточке, сводке, CSV/XLSX и
   `bot.report`.
 - `off` или `SENTIMENT_ENABLED=false`: слой выключен.
+
+### Быстрый запуск локальной FinRuBERT
+
+```bash
+pip install -r requirements-ml.txt
+```
+
+```env
+SENTIMENT_ENABLED=true
+SENTIMENT_PROVIDER=finrubert
+SENTIMENT_FALLBACK_CHAIN=finrubert,rule,manual
+HF_LOCAL_FILES_ONLY=false     # первый запуск скачает модель
+```
+
+Первый классификационный запрос загрузит модель в `data/huggingface`
+(нужен интернет; ~230 МБ). После загрузки можно поставить
+`HF_LOCAL_FILES_ONLY=true`. Переклассификация истории:
+
+```bash
+python -m bot.sentiment --reclassify --since all --provider finrubert --force
+```
+
+В Docker: `INSTALL_ML=true` в `.env` и `docker compose up -d --build` — в образ
+будут установлены `torch`/`transformers`; модель скачается в том `data` при
+первом использовании.
 
 ### CLI
 
@@ -680,7 +725,7 @@ TELEGRAM_PROXY=socks5://127.0.0.1:1080
 
 ```bash
 pip install -r requirements-dev.txt
-pytest -q                       # 101 тест
+pytest -q                       # 103 теста
 python -m bot.check             # источники по умолчанию и слова из файла
 python -m bot.check --user-id 123456789
 python -m bot.check --source dzen --full
@@ -712,7 +757,7 @@ bot/
 ├── timeutil.py        часовые пояса с fallback
 ├── web/               FastAPI-приложение, шаблоны, статика, фильтры/запросы
 └── sources/           rss, telegram_web, telegram_bot, forum, pulse
-tests/                 pytest (101)
+tests/                 pytest (103)
 config/                config.yaml, keywords.txt, sources.example.yaml
 .github/workflows/     pytest + сборка Docker-образа
 run.sh, run.bat        локальный запуск бота/сборщика

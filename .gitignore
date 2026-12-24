@@ -12,6 +12,9 @@ logs/
 
 # --- Рабочие материалы (не для публикации) ---
 /*.txt
+!requirements.txt
+!requirements-dev.txt
+!requirements-ml.txt
 ~$*
 
 # --- Python ---
