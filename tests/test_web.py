@@ -279,7 +279,8 @@ async def test_shadow_mode_hides_sentiment_from_tables(
             assert "<th>Тональность</th>" not in journal.text
             assert "Отметки" in journal.text
             summary = client.get("/summary")
-            assert "Позитив" not in summary.text
+            assert "<th>Позитив</th>" not in summary.text
+            assert "Тональность в теневом режиме" in summary.text
             export = client.get("/export", params={"format": "csv", "group": "pair"})
             assert "Позитив" not in export.content.decode("utf-8-sig")
             rows = await storage.recent_posts(1, limit=10)

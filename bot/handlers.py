@@ -658,7 +658,7 @@ def build_router(ctx: BotContext) -> Router:
             await ctx.storage.set_bot_started(user_id)
         stats = await ctx.storage.stats(user_id)
         text = (
-            "👋 <b>Мониторинг рисков для облигационеров</b>\n\n"
+            "👋 <b>Мониторинг упоминаний АВО</b>\n\n"
             "Все настройки личные: у каждого пользователя свои ключевые слова и "
             "источники. Уведомления приходят только вам.\n\n"
             f"Сейчас у вас: слов — {stats['keywords']}, источников — {stats['sources']}.\n\n"
@@ -913,8 +913,8 @@ def build_router(ctx: BotContext) -> Router:
         if not query:
             await message.answer(
                 "Поиск по вашим сохранённым постам (заголовок и текст):\n"
-                "<code>/search дефолт</code>\n\n"
-                "Учитываются словоформы: «дефолт» найдёт «дефолта».\n"
+                "<code>/search АВО</code>\n\n"
+                "Учитываются словоформы: «облигации» найдёт «облигаций».\n"
                 "Последние упоминания без запроса: /mentions"
             )
             return
@@ -979,7 +979,7 @@ def build_router(ctx: BotContext) -> Router:
         if not text:
             await message.answer(
                 "Пришлите текст для проверки:\n"
-                "<code>/test ФНС арестовала счета эмитента облигаций</code>"
+                "<code>/test АВО предложила защитить права облигационеров</code>"
             )
             return
         matcher = await ctx.monitor.matcher_for(user_id)
@@ -997,15 +997,14 @@ def build_router(ctx: BotContext) -> Router:
             source_title="Демо-источник",
             source_kind="demo",
             uid=f"demo:{message.message_id}",
-            title="ФНС арестовала счета эмитента облигаций",
+            title="АВО предложила защитить права облигационеров",
             text=(
-                "Налоговая служба наложила арест на счета компании-эмитента. "
-                "Инвесторы обсуждают риск технического дефолта. Это "
-                "демонстрационное сообщение: так выглядит реальное уведомление."
+                "Ассоциация владельцев облигаций выступила с инициативой. "
+                "Это демонстрационное сообщение: так выглядит реальное уведомление."
             ),
             url="https://example.com/demo",
             published_at=utcnow(),
-            matched=["ФНС", "арест"],
+            matched=["АВО"],
         )
         await ctx.notifier.send_text(message.chat.id, ctx.notifier.format_item(item))
 
@@ -1023,7 +1022,7 @@ def build_router(ctx: BotContext) -> Router:
         await state.set_state(KeywordStates.adding)
         await message.answer(
             "✍️ Отправьте ключевую фразу одним сообщением.\n\n"
-            "Например: <code>арест счетов</code>\n"
+            "Например: <code>АВО</code> или <code>Ассоциация владельцев облигаций</code>\n"
             "Или нажмите «Отмена» / отправьте /cancel.",
             reply_markup=cancel_keyboard(),
         )
@@ -1188,7 +1187,7 @@ def build_router(ctx: BotContext) -> Router:
         if callback.message is not None:
             await callback.message.answer(
                 "✍️ Отправьте ключевую фразу одним сообщением.\n"
-                "Например: <code>арест счетов</code>\n"
+                "Например: <code>АВО</code>\n"
                 "Отмена — /cancel.",
                 reply_markup=cancel_keyboard(),
             )
