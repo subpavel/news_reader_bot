@@ -12,9 +12,11 @@ x-common: &common
     DATABASE_PATH: /app/data/bot.sqlite3
     TZ: ${TZ:-Europe/Moscow}
   volumes:
-    # config — для правок config.yaml; data — SQLite, файл-лог упоминаний и heartbeat.
+    # config — для правок config.yaml; data — SQLite, файл-лог упоминаний и heartbeat;
+    # models — локальная FinRuBERT (монтируется с хоста, без скачивания из сети).
     - ./config:/app/config
     - ./data:/app/data
+    - ./models:/app/models:ro
   extra_hosts:
     - "host.docker.internal:host-gateway"
   logging:

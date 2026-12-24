@@ -8,6 +8,7 @@ from bot.config import AppSettings
 from bot.models import NewsItem
 from bot.sentiment import (
     BaseProvider,
+    FinRuBertProvider,
     RawSentiment,
     RuleProvider,
     SentimentProviderError,
@@ -17,6 +18,7 @@ from bot.sentiment import (
     map_label_probabilities,
     parse_jev_response,
     parse_llm_content,
+    resolve_hf_model,
 )
 from bot.storage import Storage
 
@@ -309,3 +311,23 @@ async def test_rule_provider_uses_settings_patterns() -> None:
     bad = make_settings(rule_positive_words="[")
     with pytest.raises(SentimentProviderError):
         RuleProvider(bad)
+
+def test_resolve_local_finrubert_model(workdir: Path) -> None:
+    model_dir = workdir / "finrubert"
+    model_dir.mkdir()
+    settings = make_settings(
+        hf_model=str(model_dir), hf_local_files_only=False
+    )
+    reference, is_local = resolve_hf_model(settings)
+    assert is_local is True
+    assert reference == str(model_dir.resolve())
+
+
+def test_finrubert_never_downloads_missing_model(workdir: Path) -> None:
+    settings = make_settings(
+        hf_model=str(workdir / "does-not-exist"),
+        hf_local_files_only=False,
+    )
+    provider = FinRuBertProvider(settings)
+    with pytest.raises(SentimentProviderError, match="Скачивание"):
+        provider._load()

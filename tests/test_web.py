@@ -522,7 +522,7 @@ async def test_per_user_sentiment_settings_ui(
             assert json.loads(raw["jev_api_key"]) == "secret-jev"
             assert json.loads(raw["llm_temperature"]) == 0.2
             assert json.loads(raw["hf_model"]) == "local/test"
-            assert json.loads(raw["hf_local_files_only"]) is True
+            assert effective.hf_local_files_only is True
             assert json.loads(raw["hf_token"]) == "hf-secret"
             assert json.loads(raw["rule_positive_words"]) == "хорош\\w*"
             # у другого пользователя своих настроек нет — действуют значения .env

@@ -17,6 +17,10 @@ logs/
 !requirements-ml.txt
 ~$*
 
+# --- Локальная ML-модель (файлы не хранить в git) ---
+models/*
+!models/README.md
+
 # --- Python ---
 __pycache__/
 *.py[cod]

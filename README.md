@@ -502,13 +502,15 @@ LLM_MODEL=
 LLM_TEMPERATURE=0
 LLM_TIMEOUT_SEC=30
 LLM_MAX_RETRIES=2
-# Локальная модель FinRuBERT (нужны torch и transformers из requirements-ml.txt)
-HF_MODEL=apkonsta/finrubert
-HF_CACHE_DIR=data/huggingface
+# Локальная модель FinRuBERT: только файлы в models/finrubert, без скачивания.
+# HF_CACHE_DIR/HF_LOCAL_FILES_ONLY/HF_TOKEN оставлены для совместимости,
+# но сетевые загрузки принудительно отключены.
+HF_MODEL=models/finrubert
+HF_CACHE_DIR=
 HF_DEVICE=cpu
 HF_MAX_LENGTH=512
 HF_TIMEOUT_SEC=60
-HF_LOCAL_FILES_ONLY=false
+HF_LOCAL_FILES_ONLY=true
 HF_TOKEN=
 # Словарные шаблоны rule (регулярные выражения); по умолчанию — встроенные.
 RULE_POSITIVE_WORDS=поддерж\w*|одобр\w*|поздрав\w*|поблагодар\w*|призна\w+ заслуг|защит\w*|в поддержку|конструктивн\w+ предложен\w*|высоко оцени\w*
@@ -537,9 +539,12 @@ SENTIMENT_PROMPT_VERSION=v1
 - `finrubert` — **локальная модель** [apkonsta/finrubert](https://huggingface.co/apkonsta/finrubert)
   (Apache-2.0, база `cointegrated/rubert-tiny2`, обучена на русском
   FinancialPhraseBank): классифицирует финансовый текст на positive/neutral/negative.
-  Модель скачивается один раз в `HF_CACHE_DIR` (`data/huggingface`, ~230 МБ;
-  этим каталог не попадает в git) и работает на CPU; интернет после скачивания
-  не нужен (`HF_LOCAL_FILES_ONLY=true`). Для неё ставятся отдельные зависимости:
+  Модель уже лежит локально в `models/finrubert` (~120 МБ; папка не попадает
+  в git) и работает на CPU. Скачивание из Hugging Face отключено:
+  `HF_LOCAL_FILES_ONLY=true`, а при локальной папке дополнительно
+  выставляются `HF_HUB_OFFLINE=1`/`TRANSFORMERS_OFFLINE=1`. Если файлов модели
+  нет, FinRuBERT завершится ошибкой «локальная модель не найдена», без сетевого
+  fallback. Для неё ставятся отдельные зависимости:
   `pip install -r requirements-ml.txt` (torch + transformers; в Docker —
   `INSTALL_ML=true`). Модель не оценивает релевантность АВО (relevance = 1.0):
   она смотрит на тональность переданного фрагмента, поэтому предсказания
@@ -595,6 +600,9 @@ SENTIMENT_PROMPT_VERSION=v1
 
 - **FinRuBERT:** `HF_MODEL`, `HF_CACHE_DIR`, `HF_DEVICE`, `HF_MAX_LENGTH`,
   `HF_TIMEOUT_SEC`, `HF_LOCAL_FILES_ONLY`, `HF_TOKEN`;
+  `HF_CACHE_DIR`/`HF_TOKEN`/`HF_LOCAL_FILES_ONLY` оставлены для совместимости —
+  загрузка всегда идёт только из локальной папки `HF_MODEL`, сетевые
+  скачивания отключены принудительно;
 - **Jev:** `JEV_BASE_URL`, `JEV_API_KEY`, `JEV_MODEL`, `JEV_TIMEOUT_SEC`,
   `JEV_MAX_RETRIES`;
 - **LLM:** `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_TEMPERATURE`,
@@ -624,20 +632,25 @@ pip install -r requirements-ml.txt
 SENTIMENT_ENABLED=true
 SENTIMENT_PROVIDER=finrubert
 SENTIMENT_FALLBACK_CHAIN=finrubert,rule,manual
-HF_LOCAL_FILES_ONLY=false     # первый запуск скачает модель
+HF_MODEL=models/finrubert
+HF_CACHE_DIR=
+HF_LOCAL_FILES_ONLY=true
 ```
 
-Первый классификационный запрос загрузит модель в `data/huggingface`
-(нужен интернет; ~230 МБ). После загрузки можно поставить
-`HF_LOCAL_FILES_ONLY=true`. Переклассификация истории:
+Модель должна уже лежать в `models/finrubert` (файлы `config.json`,
+`pytorch_model.bin`, `tokenizer.json`, `tokenizer_config.json`, `vocab.txt`,
+`special_tokens_map.json`). Никакого скачивания нет: при отсутствии папки
+будет ошибка загрузки локальной модели, а не обращение в Hugging Face.
+Переклассификация истории:
 
 ```bash
 python -m bot.sentiment --reclassify --since all --provider finrubert --force
 ```
 
 В Docker: `INSTALL_ML=true` в `.env` и `docker compose up -d --build` — в образ
-будут установлены `torch`/`transformers`; модель скачается в том `data` при
-первом использовании.
+ставятся `torch`/`transformers`; локальная модель монтируется из `./models`
+в `/app/models:ro`. Без тома `models` FinRuBERT в контейнере не заработает и
+ничего скачивать не будет.
 
 ### CLI
 
@@ -782,7 +795,7 @@ TELEGRAM_PROXY=socks5://127.0.0.1:1080
 
 ```bash
 pip install -r requirements-dev.txt
-pytest -q                       # 107 тестов
+pytest -q                       # 109 тестов
 python -m bot.check             # источники по умолчанию и слова из файла
 python -m bot.check --user-id 123456789
 python -m bot.check --source dzen --full
@@ -814,8 +827,9 @@ bot/
 ├── timeutil.py        часовые пояса с fallback
 ├── web/               FastAPI-приложение, шаблоны, статика, фильтры/запросы
 └── sources/           rss, telegram_web, telegram_bot, forum, pulse
-tests/                 pytest (107)
+tests/                 pytest (109)
 config/                config.yaml, keywords.txt, sources.example.yaml
+models/                локальная FinRuBERT (не в git; в Docker монтируется)
 .github/workflows/     pytest + сборка Docker-образа
 run.sh, run.bat        локальный запуск бота/сборщика
 Dockerfile, docker-compose.yml

@@ -13,6 +13,7 @@ import csv
 import importlib.util
 import json
 import logging
+import os
 import re
 import sys
 import threading
@@ -458,11 +459,7 @@ class FinRuBertProvider(BaseProvider):
         return self.settings.hf_model
 
     def ready(self) -> bool:
-        return (
-            bool(self.settings.hf_model)
-            and importlib.util.find_spec("torch") is not None
-            and importlib.util.find_spec("transformers") is not None
-        )
+        return provider_ready("finrubert", self.settings)
 
     def retries(self) -> int:
         return 0
@@ -471,6 +468,21 @@ class FinRuBertProvider(BaseProvider):
         with self._load_lock:
             if self._model is not None and self._tokenizer is not None:
                 return
+            reference, is_local = resolve_hf_model(self.settings)
+            if not reference:
+                raise SentimentProviderError("FinRuBERT: HF_MODEL не задан")
+            if not is_local:
+                # Никакого скачивания из Hugging Face: разрешена только
+                # существующая локальная папка с файлами модели.
+                raise SentimentProviderError(
+                    "Локальная модель не найдена: "
+                    f"{self.settings.resolve_path(self.settings.hf_model)}. "
+                    "Скачивание из Hugging Face отключено."
+                )
+            # Жёстко отключаем сетевые обращения к Hugging Face.
+            os.environ["HF_HUB_OFFLINE"] = "1"
+            os.environ["TRANSFORMERS_OFFLINE"] = "1"
+            os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
             try:
                 from transformers import AutoModelForSequenceClassification, AutoTokenizer
             except Exception as exc:  # pragma: no cover - зависит от окружения
@@ -478,26 +490,16 @@ class FinRuBertProvider(BaseProvider):
                     "FinRuBERT недоступна: установите torch и transformers "
                     "(pip install -r requirements-ml.txt)"
                 ) from exc
-            cache_dir = (
-                str(self.settings.resolve_path(self.settings.hf_cache_dir))
-                if self.settings.hf_cache_dir
-                else None
-            )
-            kwargs: dict[str, Any] = {
-                "cache_dir": cache_dir,
-                "local_files_only": self.settings.hf_local_files_only,
-            }
-            if self.settings.hf_token:
-                kwargs["token"] = self.settings.hf_token
+            kwargs: dict[str, Any] = {"local_files_only": True}
             try:
                 logger.info(
-                    "Загружаю локальную модель %s (device=%s)…",
-                    self.settings.hf_model,
+                    "Загружаю локальную модель %s (device=%s, offline=True)…",
+                    reference,
                     self.settings.hf_device,
                 )
-                tokenizer = AutoTokenizer.from_pretrained(self.settings.hf_model, **kwargs)
+                tokenizer = AutoTokenizer.from_pretrained(reference, **kwargs)
                 model = AutoModelForSequenceClassification.from_pretrained(
-                    self.settings.hf_model, **kwargs
+                    reference, **kwargs
                 )
                 device = str(self.settings.hf_device or "cpu")
                 model.to(device)
@@ -688,13 +690,26 @@ def _rule_regexes_valid(settings: AppSettings) -> bool:
         return False
 
 
+def resolve_hf_model(settings: AppSettings) -> tuple[str, bool]:
+    """Возвращает (источник модели, является ли он локальной папкой)."""
+    reference = (settings.hf_model or "").strip()
+    if not reference:
+        return "", False
+    path = settings.resolve_path(reference)
+    if path.is_dir():
+        return str(path), True
+    return reference, False
+
+
 def provider_ready(name: str, settings: AppSettings) -> bool:
     if name == "finrubert":
-        return bool(
-            settings.hf_model
-            and importlib.util.find_spec("torch") is not None
-            and importlib.util.find_spec("transformers") is not None
-        )
+        if (
+            importlib.util.find_spec("torch") is None
+            or importlib.util.find_spec("transformers") is None
+        ):
+            return False
+        reference, is_local = resolve_hf_model(settings)
+        return bool(reference and is_local)
     if name == "jev":
         return bool(settings.jev_base_url and settings.jev_api_key)
     if name == "llm":
@@ -713,17 +728,23 @@ def provider_availability(settings: AppSettings) -> dict[str, dict[str, Any]]:
     jev_ready = provider_ready("jev", settings)
     llm_ready = provider_ready("llm", settings)
     rule_ready = provider_ready("rule", settings)
+    hf_reference, hf_local = resolve_hf_model(settings)
+    if not hf_reference:
+        hf_reason = "HF_MODEL не задан"
+    elif not ml_installed:
+        hf_reason = "нужны torch/transformers (requirements-ml.txt)"
+    elif not hf_local:
+        hf_reason = (
+            "локальная модель не найдена: "
+            f"{settings.resolve_path(settings.hf_model)}; скачивание отключено"
+        )
+    else:
+        hf_reason = "локальная папка модели найдена"
     return {
         "finrubert": {
             "label": f"FinRuBERT (локальная модель {settings.hf_model})",
             "ready": provider_ready("finrubert", settings),
-            "reason": (
-                "HF_MODEL не задан"
-                if not settings.hf_model
-                else "torch/transformers установлены"
-                if ml_installed
-                else "нужны torch/transformers (requirements-ml.txt)"
-            ),
+            "reason": hf_reason,
         },
         "rule": {
             "label": "Rule (словарная эвристика)",

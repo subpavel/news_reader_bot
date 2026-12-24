@@ -294,13 +294,15 @@ class AppSettings(BaseModel):
     llm_temperature: float = 0.0
     llm_timeout_sec: int = 30
     llm_max_retries: int = 2
-    # Локальная модель FinRuBERT (apkonsta/finrubert) — провайдер finrubert.
-    hf_model: str = "apkonsta/finrubert"
-    hf_cache_dir: str = "data/huggingface"
+    # Локальная модель FinRuBERT — только файлы в models/ (без скачивания).
+    hf_model: str = "models/finrubert"
+    # HF_CACHE_DIR/HF_TOKEN/HF_LOCAL_FILES_ONLY оставлены для совместимости:
+    # внутри провайдера скачивание из Hugging Face принудительно отключено.
+    hf_cache_dir: str = ""
     hf_device: str = "cpu"
     hf_max_length: int = 512
     hf_timeout_sec: int = 60
-    hf_local_files_only: bool = False
+    hf_local_files_only: bool = True
     hf_token: str = ""
     # Словарные шаблоны провайдера rule (регулярные выражения).
     rule_positive_words: str = (

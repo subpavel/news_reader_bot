@@ -1,6 +1,8 @@
-# Опциональные зависимости локальной модели тональности apkonsta/finrubert.
+# Опциональные зависимости локальной модели тональности FinRuBERT.
 # Устанавливаются отдельно: pip install -r requirements-ml.txt
 # (тяжёлые: ~150+ МБ; в базовый образ не входят без INSTALL_ML=true).
+# Сама модель не скачивается: файлы должны лежать в models/finrubert
+# (см. models/README.md); сетевые загрузки из Hugging Face отключены в коде.
 --extra-index-url https://download.pytorch.org/whl/cpu
 torch==2.16.0
 transformers==5.27.1

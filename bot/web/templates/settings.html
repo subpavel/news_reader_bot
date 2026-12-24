@@ -174,15 +174,15 @@
       </div>
     </details>
     <h3>Параметры моделей</h3>
-    <p class="muted">Все параметры каждой модели — текстовыми полями. Значения ниже уже учитывают ваши личные настройки; значения по умолчанию берутся из <code>.env</code>, пока вы их не переопределили.</p>
+    <p class="muted">Все параметры каждой модели — текстовыми полями. Значения ниже уже учитывают ваши личные настройки; значения по умолчанию берутся из <code>.env</code>, пока вы их не переопределили. Локальная модель FinRuBERT должна лежать в папке <code>models/finrubert</code>; скачивание из Hugging Face отключено.</p>
     <details>
       <summary>FinRuBERT (локальная модель)</summary>
       <div class="filter-grid">
-        <label>Модель HF (HF_MODEL)
-          <input type="text" name="hf_model" value="{{ sentiment.hf_model }}" placeholder="apkonsta/finrubert">
+        <label>Модель HF (HF_MODEL, локальная папка)
+          <input type="text" name="hf_model" value="{{ sentiment.hf_model }}" placeholder="models/finrubert">
         </label>
-        <label>Каталог кэша (HF_CACHE_DIR)
-          <input type="text" name="hf_cache_dir" value="{{ sentiment.hf_cache_dir }}" placeholder="data/huggingface">
+        <label>Каталог кэша HF (HF_CACHE_DIR; не используется)
+          <input type="text" name="hf_cache_dir" value="{{ sentiment.hf_cache_dir }}" placeholder="">
         </label>
         <label>Устройство (HF_DEVICE)
           <input type="text" name="hf_device" value="{{ sentiment.hf_device }}" placeholder="cpu">
@@ -193,12 +193,12 @@
         <label>Таймаут, сек (HF_TIMEOUT_SEC)
           <input type="number" name="hf_timeout_sec" min="1" max="300" step="1" value="{{ sentiment.hf_timeout_sec }}">
         </label>
-        <label>HF_TOKEN
+        <label>HF_TOKEN (не используется — скачивание отключено)
           <input type="password" name="hf_token" value="{{ sentiment.hf_token }}" autocomplete="off">
         </label>
         <label class="checkline">
           <input type="checkbox" name="hf_local_files_only" value="1" {% if sentiment.hf_local_files_only %}checked{% endif %}>
-          только локальные файлы (HF_LOCAL_FILES_ONLY)
+          только локальные файлы (скачивание отключено принудительно)
         </label>
       </div>
     </details>

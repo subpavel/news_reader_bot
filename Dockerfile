@@ -30,8 +30,11 @@ RUN cp config/certs/russian_trusted_root_ca.crt \
        /usr/local/share/ca-certificates/russian_trusted_root_ca.crt \
     && update-ca-certificates
 
-# Каталог для SQLite. Владелец — непривилегированный пользователь.
-RUN mkdir -p /app/data \
+# Каталог для SQLite и локальной ML-модели. Владелец — непривилегированный пользователь.
+# models/ не копируется в образ и не скачивается из сети: в docker-compose он
+# монтируется с хоста (./models:/app/models:ro). Для обычного docker run
+# смонтируйте папку models вручную.
+RUN mkdir -p /app/data /app/models \
     && useradd --create-home --uid 10001 bot \
     && chown -R bot:bot /app
 
