@@ -16,4 +16,6 @@ tests
 *.log
 README.md
 LICENSE
+materials
+torchinductor_*
 bot_credentials.txt

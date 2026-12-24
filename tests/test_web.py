@@ -6,15 +6,15 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from bot.config import AppSettings, SourceConfig
-from bot.keywords import KeywordMatcher
-from bot.models import NewsItem
-from bot.storage import Storage
-from bot.sentiment import user_effective_settings
-from bot.timeutil import get_timezone
-from bot.web.app import create_app
-from bot.web.auth import hash_password, parse_web_users, verify_password
-from bot.web.data import Filters, journal_rows
+from code.config import AppSettings, SourceConfig
+from code.keywords import KeywordMatcher
+from code.models import NewsItem
+from code.storage import Storage
+from code.sentiment import user_effective_settings
+from code.timeutil import get_timezone
+from code.web.app import create_app
+from code.web.auth import hash_password, parse_web_users, verify_password
+from code.web.data import Filters, journal_rows
 
 
 def make_settings(keywords_file: Path, workdir: Path, **overrides) -> AppSettings:
@@ -256,17 +256,79 @@ async def test_readonly_blocks_manual_marks(workdir: Path, keywords_file: Path) 
 
 
 @pytest.mark.asyncio
-async def test_web_requires_configured_users(workdir: Path, keywords_file: Path) -> None:
+async def test_default_admin_login_and_password_change(
+    workdir: Path, keywords_file: Path
+) -> None:
     settings = make_settings(
         keywords_file,
         workdir,
         web_users="",
         web_registration_enabled=False,
     )
-    app = create_app(settings)
-    with pytest.raises(RuntimeError, match="Нет веб-пользователей"):
-        with TestClient(app):
-            pass
+    storage = await seed_storage(settings)
+    try:
+        app = create_app(settings, storage=storage)
+        with TestClient(app) as client:
+            page = client.post(
+                "/login",
+                data={"username": "admin", "password": "admin", "next": "/settings"},
+            )
+            assert page.status_code == 200
+            assert "пароль по умолчанию" in page.text
+            csrf = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
+            changed = client.post(
+                "/settings/password",
+                data={
+                    "csrf": csrf,
+                    "current_password": "admin",
+                    "new_password": "newpassword123",
+                    "new_password2": "newpassword123",
+                },
+                follow_redirects=True,
+            )
+            assert changed.status_code == 200
+            assert "Пароль изменён" in changed.text
+            account = await storage.get_web_account("admin")
+            assert account is not None
+            assert account["source"] == "local"
+            assert verify_password("newpassword123", account["password_hash"])
+        # Перезапуск не должен возвращать пароль по умолчанию.
+        app2 = create_app(settings, storage=storage)
+        with TestClient(app2) as client:
+            bad = client.post(
+                "/login",
+                data={"username": "admin", "password": "admin", "next": "/"},
+            )
+            assert bad.status_code == 401
+            good = client.post(
+                "/login",
+                data={
+                    "username": "admin",
+                    "password": "newpassword123",
+                    "next": "/",
+                },
+            )
+            assert good.status_code == 200
+    finally:
+        await storage.close()
+
+
+@pytest.mark.asyncio
+async def test_env_password_not_overwritten_after_change(workdir: Path) -> None:
+    storage = Storage(workdir / "db.sqlite3")
+    await storage.connect()
+    try:
+        await storage.touch_user(1)
+        await storage.ensure_env_web_account("admin", hash_password("oldpassword"))
+        assert await storage.update_web_password("admin", hash_password("newpassword123"))
+        await storage.ensure_env_web_account("admin", hash_password("oldpassword"))
+        account = await storage.get_web_account("admin")
+        assert account is not None
+        assert account["source"] == "local"
+        assert verify_password("newpassword123", account["password_hash"])
+        assert not verify_password("oldpassword", account["password_hash"])
+    finally:
+        await storage.close()
 
 
 @pytest.mark.asyncio

@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from bot.mentions_log import CSV_COLUMNS, MentionsLog
-from bot.models import NewsItem
+from code.mentions_log import CSV_COLUMNS, MentionsLog
+from code.models import NewsItem
 
 
 def make_item(uid: str, title: str = "АВО провела встречу", author: str = "Иван Петров") -> NewsItem:

@@ -6,13 +6,13 @@ import pytest
 from bs4 import BeautifulSoup
 from pydantic import ValidationError
 
-from bot.config import AppSettings, SourceConfig, TelegramSettings
-from bot.keywords import KeywordMatcher
-from bot.sources.forum import ForumSource, parse_forum_date
-from bot.sources.pulse import PulseSource, parse_pulse_hashtag_id
-from bot.sources.rss import DzenSource, GoogleNewsSource, RssSource
-from bot.sources.telegram_bot import TelegramSource
-from bot.sources.telegram_web import TelegramWebSource
+from code.config import AppSettings, SourceConfig, TelegramSettings
+from code.keywords import KeywordMatcher
+from code.sources.forum import ForumSource, parse_forum_date
+from code.sources.pulse import PulseSource, parse_pulse_hashtag_id
+from code.sources.rss import DzenSource, GoogleNewsSource, RssSource
+from code.sources.telegram_bot import TelegramSource
+from code.sources.telegram_web import TelegramWebSource
 
 
 def make_settings(keywords_path: Path) -> AppSettings:

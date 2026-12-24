@@ -2,9 +2,9 @@ from pathlib import Path
 
 import pytest
 
-from bot.config import ConfigError, decode_text, parse_sources_data
-from bot.importer import import_keywords, import_sources, parse_keyword_lines
-from bot.storage import Storage
+from code.config import ConfigError, decode_text, parse_sources_data
+from code.importer import import_keywords, import_sources, parse_keyword_lines
+from code.storage import Storage
 
 KEYWORDS_TEXT = """\
 # комментарий

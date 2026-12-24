@@ -1,4 +1,4 @@
-"""Точка входа: python -m bot [collector|bot|full]."""
+"""Точка входа: python -m code [collector|bot|full]."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     mode = args[0].lower() if args else "auto"
     if mode not in {"auto", "collector", "bot", "full"}:
-        print("Использование: python -m bot [collector|bot|full]", file=sys.stderr)
+        print("Использование: python -m code [collector|bot|full]", file=sys.stderr)
         return 2
 
     try:
@@ -53,7 +53,7 @@ def main(argv: list[str] | None = None) -> int:
         if not settings.telegram.token:
             print(
                 "Не задан токен бота: укажите TG_BOT_TOKEN в .env "
-                "(или работайте без бота: ENABLE_TELEGRAM=false / python -m bot collector).",
+                "(или работайте без бота: ENABLE_TELEGRAM=false / python -m code collector).",
                 file=sys.stderr,
             )
             return 2

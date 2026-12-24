@@ -1,8 +1,8 @@
 """Опциональная тональность упоминаний: провайдеры, правила, предохранитель.
 
 CLI:
-    python -m bot.sentiment --reclassify --since 30d --provider llm
-    python -m bot.sentiment --evaluate labels.csv
+    python -m code.sentiment --reclassify --since 30d --provider llm
+    python -m code.sentiment --evaluate labels.csv
 """
 
 from __future__ import annotations

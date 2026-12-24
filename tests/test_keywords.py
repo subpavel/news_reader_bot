@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from bot.keywords import (
+from code.keywords import (
     KeywordMatcher,
     normalize_phrase,
     normalize_text,

@@ -8,6 +8,8 @@ import secrets
 from typing import Any
 
 PBKDF2_ITERATIONS = 260_000
+DEFAULT_ADMIN_LOGIN = "admin"
+DEFAULT_ADMIN_PASSWORD = "admin"
 
 
 def hash_password(password: str) -> str:

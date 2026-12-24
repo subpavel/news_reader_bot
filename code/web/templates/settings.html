@@ -270,4 +270,29 @@
     <button type="submit" class="link-button">Сбросить к значениям .env</button>
   </form>
 </section>
+
+<section class="card">
+  <h2>Смена пароля</h2>
+  {% if default_password %}
+  <div class="note">Вы используете пароль по умолчанию <code>admin</code>. Смените его после первого входа.</div>
+  {% endif %}
+  <form method="post" action="/settings/password" class="stack-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="filter-grid">
+      <label>Текущий пароль
+        <input type="password" name="current_password" autocomplete="current-password" required>
+      </label>
+      <label>Новый пароль
+        <input type="password" name="new_password" autocomplete="new-password" minlength="8" required>
+      </label>
+      <label>Повторите новый пароль
+        <input type="password" name="new_password2" autocomplete="new-password" minlength="8" required>
+      </label>
+    </div>
+    <div class="filter-actions">
+      <button type="submit" class="primary">Изменить пароль</button>
+    </div>
+  </form>
+  <p class="muted">Минимум 8 символов. Пароль хранится только в виде PBKDF2-хеша; после смены он не перезаписывается значением <code>WEB_USERS</code> при перезапуске.</p>
+</section>
 {% endblock %}

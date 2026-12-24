@@ -1,4 +1,4 @@
-"""Сборщик без Telegram-бота: python -m bot collector.
+"""Сборщик без Telegram-бота: python -m code collector.
 
 Опрашивает все не-Telegram источники (RSS, Google News, Дзен, t.me/s, форумы,
 Пульс), пишет посты в SQLite, файл-лог упоминаний и ставит совпадения в

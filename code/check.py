@@ -1,10 +1,10 @@
 """Диагностика источников без Telegram.
 
 Запуск:
-    python -m bot.check                       # источники по умолчанию и слова из файла
-    python -m bot.check --user-id 123456789   # источники и слова пользователя из базы
-    python -m bot.check --source dzen
-    python -m bot.check --full                # печатать все материалы
+    python -m code.check                       # источники по умолчанию и слова из файла
+    python -m code.check --user-id 123456789   # источники и слова пользователя из базы
+    python -m code.check --source dzen
+    python -m code.check --full                # печатать все материалы
 """
 
 from __future__ import annotations

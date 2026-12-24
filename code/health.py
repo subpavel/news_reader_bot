@@ -1,4 +1,4 @@
-"""Healthcheck для Docker: python -m bot.health collector|web."""
+"""Healthcheck для Docker: python -m code.health collector|web."""
 
 from __future__ import annotations
 

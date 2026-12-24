@@ -1,4 +1,4 @@
-"""Запуск веб-кабинета: python -m bot.web."""
+"""Запуск веб-кабинета: python -m code.web."""
 
 from __future__ import annotations
 
@@ -47,17 +47,12 @@ def main(argv: list[str] | None = None) -> int:
     if not settings.web_enabled and not args.force:
         print("WEB_ENABLED=false — веб-кабинет выключен (запустите с --force, если нужно)", file=sys.stderr)
         return 2
-    if not settings.web_users and not settings.web_registration_enabled:
-        print(
-            "WEB_USERS не задан, а регистрация выключена. Сгенерируйте хеш: "
-            "python -m bot.web --hash-password и добавьте строку вида "
-            "WEB_USERS=admin:pbkdf2_sha256$... в .env",
-            file=sys.stderr,
-        )
-        return 2
     if not settings.web_users:
         print(
-            "WEB_USERS не задан — используется регистрация новых пользователей на /register",
+            "WEB_USERS не задан — при первом запуске будет создан администратор "
+            "admin с паролем по умолчанию (смените его в /settings); "
+            "самостоятельная регистрация "
+            + ("включена" if settings.web_registration_enabled else "выключена"),
             file=sys.stderr,
         )
 

@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from bot.config import AppSettings
-from bot.models import NewsItem
-from bot.sentiment import (
+from code.config import AppSettings
+from code.models import NewsItem
+from code.sentiment import (
     BaseProvider,
     FinRuBertProvider,
     RawSentiment,
@@ -21,7 +21,7 @@ from bot.sentiment import (
     parse_llm_content,
     resolve_hf_model,
 )
-from bot.storage import Storage
+from code.storage import Storage
 
 
 def make_settings(**overrides) -> AppSettings:

@@ -496,6 +496,33 @@ class Storage:
         row = await cursor.fetchone()
         return int(row["n"]) if row is not None else 0
 
+    async def web_admin_count(self) -> int:
+        cursor = await self.db.execute(
+            "SELECT COUNT(*) AS n FROM web_users WHERE active = 1 AND role = 'admin'"
+        )
+        row = await cursor.fetchone()
+        return int(row["n"]) if row is not None else 0
+
+    async def promote_web_admin(self, login: str) -> int:
+        async with self._lock:
+            cursor = await self.db.execute(
+                "UPDATE web_users SET role = 'admin' WHERE login = ? AND active = 1",
+                (str(login).strip(),),
+            )
+            await self.db.commit()
+            return cursor.rowcount
+
+    async def update_web_password(self, login: str, password_hash: str) -> bool:
+        """Меняет пароль; source='local' защищает его от перезаписи из WEB_USERS."""
+        async with self._lock:
+            cursor = await self.db.execute(
+                "UPDATE web_users SET password_hash = ?, source = 'local' "
+                "WHERE login = ? AND active = 1",
+                (password_hash, str(login).strip()),
+            )
+            await self.db.commit()
+            return cursor.rowcount > 0
+
     async def _next_web_user_id(self) -> int:
         cursor = await self.db.execute(
             "SELECT COALESCE(MIN(user_id), 0) AS min_id FROM users WHERE user_id < 0"

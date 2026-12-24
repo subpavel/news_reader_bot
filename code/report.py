@@ -1,9 +1,9 @@
 """Отчёт по упоминаниям: CLI и данные для /export в боте.
 
 Запуск:
-    python -m bot.report --since 30d --group-by source,author
-    python -m bot.report --since 7d --format csv --output report.csv
-    python -m bot.report --since 30d --format xlsx --output report.xlsx
+    python -m code.report --since 30d --group-by source,author
+    python -m code.report --since 7d --format csv --output report.csv
+    python -m code.report --since 30d --format xlsx --output report.xlsx
 """
 
 from __future__ import annotations

@@ -3,10 +3,10 @@ from pathlib import Path
 
 import pytest
 
-from bot.config import SourceConfig
-from bot.keywords import KeywordMatcher
-from bot.models import NewsItem
-from bot.storage import Storage, make_title_hash
+from code.config import SourceConfig
+from code.keywords import KeywordMatcher
+from code.models import NewsItem
+from code.storage import Storage, make_title_hash
 
 
 def _item(source_id: str, uid: str, title: str) -> NewsItem:

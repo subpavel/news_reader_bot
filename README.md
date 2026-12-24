@@ -45,10 +45,11 @@
 - **Ключевые слова:** русская морфология (pymorphy3), регистрозависимые
   аббревиатуры, исключения `!слово`, регулярные выражения `re:...`.
 - **Личные настройки:** у каждого пользователя свои слова, источники,
-  уведомления и посты. Администраторов нет.
+  уведомления и посты. Роль `admin` не даёт доступа к чужим словам/источникам;
+  она нужна только для первичного входа и смены пароля.
 - **Журнал упоминаний:** SQLite + файл-лог `data/mentions.jsonl` и
   `data/mentions.csv` (одна запись на совпадение, без дублей по uid).
-- **Отчёты:** CLI `python -m bot.report` (группировки по источнику, автору,
+- **Отчёты:** CLI `python -m code.report` (группировки по источнику, автору,
   паре и дням; table/CSV/XLSX) и команда `/export` в боте.
 - **Веб-кабинет:** журнал с фильтрами и поиском, карточка упоминания, сводка с
   агрегатами и топами, экспорт CSV/XLSX, ручные отметки и ручная тональность.
@@ -107,9 +108,11 @@
 
 - Веб-кабинет включён: `WEB_HOST=0.0.0.0`, `WEB_PORT=8080`;
   самостоятельная регистрация `WEB_REGISTRATION_ENABLED=true`; режим только
-  чтения `WEB_READONLY=true`.
-- Telegram-бот включён (`ENABLE_TELEGRAM=true`); токен `TG_BOT_TOKEN` и
-  `WEB_USERS` задаются в `.env`, `ALLOWED_USER_IDS` по умолчанию пуст
+  чтения `WEB_READONLY=true`. Если `WEB_USERS` пуст, при первом запуске
+  создаётся администратор **admin** с паролем **admin**; сменить пароль можно
+  на странице `/settings`.
+- Telegram-бот включён (`ENABLE_TELEGRAM=true`); токен `TG_BOT_TOKEN` задаётся
+  в `.env`, `ALLOWED_USER_IDS` по умолчанию пуст
   (бот открыт всем с предупреждением в логе), прокси пуст.
 - Docker-образ по умолчанию собирается с ML-зависимостями:
   `INSTALL_ML=true`; локальная FinRuBERT лежит в `models/finrubert`
@@ -177,9 +180,11 @@
 ## Быстрый старт
 
 Нужны Docker Engine с Compose **или** Python 3.12+. Для веб-кабинета нужен
-хотя бы один аккаунт: можно задать `WEB_USERS` (служебный админ) или
-зарегистрироваться на странице `/register`. Токен Telegram нужен только при
-`ENABLE_TELEGRAM=true`.
+хотя бы один аккаунт: при первом запуске с пустым `WEB_USERS` автоматически
+создаётся администратор **admin / admin**, также можно задать `WEB_USERS` или
+зарегистрироваться на `/register`. Токен Telegram нужен только при
+`ENABLE_TELEGRAM=true`. **Смените пароль администратора по умолчанию сразу
+после первого входа** — `/settings` → «Смена пароля».
 
 ### Подготовка `.env`
 
@@ -189,22 +194,26 @@ cp .env.example .env
 
 Для входа в веб-кабинет:
 
+- **Администратор по умолчанию** — если `WEB_USERS` пуст, при первом запуске
+  создаётся логин `admin` с паролем `admin`. Пароль меняется в `/settings`
+  (минимум 8 символов); после смены он хранится в БД и не перезаписывается
+  значением `WEB_USERS` при перезапуске.
 - **Регистрация** — по умолчанию включена (`WEB_REGISTRATION_ENABLED=true`):
   откройте `/register` и создайте аккаунт. Новому пользователю сразу выдаются
   дефолтные слова/источники; их можно менять на странице `/settings`.
 - **`WEB_USERS=логин:хеш`** — служебные аккаунты (создаются/обновляются при
-  старте). Хеш пароля:
+  старте, пока пароль не изменён через `/settings`). Хеш пароля:
 
   ```bash
-  python -m bot.web --hash-password --login admin
+  python -m code.web --hash-password --login admin
   # или в Docker:
-  docker compose run --rm web python -m bot.web --hash-password --login admin
+  docker compose run --rm web python -m code.web --hash-password --login admin
   ```
 
   Команда выведет строку вида `admin:pbkdf2_sha256$260000$...`; вставьте её в
   `.env` целиком. Несколько пользователей — через запятую.
 - **`WEB_REGISTRATION_ENABLED=false`** — выключить самостоятельную регистрацию
-  (тогда нужен хотя бы один аккаунт из `WEB_USERS` или уже созданный в БД).
+  (остаются созданные в БД аккаунты, включая администратора по умолчанию).
 - **`WEB_SECRET_KEY`** — случайная строка для подписи cookie (можно сгенерировать:
   `python -c "import secrets; print(secrets.token_urlsafe(32))"`). Если пусто,
   ключ генерируется при старте, и после перезапуска нужно войти заново.
@@ -221,15 +230,16 @@ cp .env.example .env
 
 ```bash
 cp .env.example .env
-# заполнить .env (WEB_USERS, при необходимости токен)
+# заполнить .env (при необходимости токен; WEB_USERS можно оставить пустым —
+# при первом запуске будет создан администратор admin/admin)
 mkdir -p data
 docker compose up -d --build
 ```
 
 Поднимутся два сервиса:
 
-- `collector` — сбор и запись лога (`python -m bot collector`);
-- `web` — веб-кабинет на `http://localhost:8080` (`python -m bot.web`).
+- `collector` — сбор и запись лога (`python -m code collector`);
+- `web` — веб-кабинет на `http://localhost:8080` (`python -m code.web`).
 
 Telegram-бот включается отдельным профилем:
 
@@ -254,35 +264,36 @@ python -m venv .venv
 # source .venv/bin/activate      # Linux/macOS
 pip install -r requirements.txt
 cp .env.example .env
-# заполнить .env, сгенерировать WEB_USERS:
-python -m bot.web --hash-password --login admin
+# WEB_USERS можно не задавать: при первом запуске будет администратор admin/admin.
+# При желании свой хеш: python -m code.web --hash-password --login admin
 ```
 
 Запуск в двух терминалах:
 
 ```bash
-python -m bot              # сборщик + Telegram-бот, если ENABLE_TELEGRAM=true;
+python -m code              # сборщик + Telegram-бот, если ENABLE_TELEGRAM=true;
                            # иначе только сборщик
-python -m bot.web          # веб-кабинет на http://localhost:8080
+python -m code.web          # веб-кабинет на http://localhost:8080
 ```
 
 Без Telegram-бота (токен не нужен):
 
 ```bash
 # .env: ENABLE_TELEGRAM=false
-python -m bot collector    # только сбор
-python -m bot.web          # веб-кабинет
+python -m code collector    # только сбор
+python -m code.web          # веб-кабинет
 ```
 
 Локальные скрипты `run.bat` / `run.sh` создают `.venv`, ставят зависимости,
-создают `.env` и запускают `python -m bot`; веб-кабинет запускается отдельно
-командой `python -m bot.web`.
+создают `.env` и запускают `python -m code`; веб-кабинет запускается отдельно
+командой `python -m code.web`.
 
 ### Первые шаги
 
-1. Откройте `http://localhost:8080` (или адрес сервера) и войдите под логином из
-   `WEB_USERS` или зарегистрируйтесь на `/register`. Журнал и сводка работают,
-   даже если Telegram-бот выключен.
+1. Откройте `http://localhost:8080` (или адрес сервера) и войдите как
+   администратор по умолчанию (`admin` / `admin`), под логином из `WEB_USERS`
+   или зарегистрируйтесь на `/register`. Сразу смените пароль администратора в
+   `/settings`. Журнал и сводка работают, даже если Telegram-бот выключен.
 2. Проверьте, что сборщик опрашивает источники: в `data/` появятся
    `bot.sqlite3`, `mentions.jsonl`, `mentions.csv`, `collector.heartbeat`.
 3. При включённом боте отправьте ему `/start` в личном чате — появятся
@@ -295,13 +306,13 @@ python -m bot.web          # веб-кабинет
 
 | Команда | Что запускает |
 |---|---|
-| `python -m bot` | auto: при `ENABLE_TELEGRAM=true` — сборщик + бот; при `false` — только сборщик |
-| `python -m bot collector` | только сборщик (без токена, без Telegram-уведомлений) |
-| `python -m bot bot` | только Telegram-бот (команды, Telegram-чаты, доставка уведомлений); требует `ENABLE_TELEGRAM=true` и токен |
-| `python -m bot.web` | веб-кабинет (FastAPI + uvicorn) |
-| `python -m bot.report` | отчёт по БД (CLI) |
-| `python -m bot.sentiment` | переклассификация/оценка тональности (CLI) |
-| `python -m bot.health collector|web` | healthcheck для Docker |
+| `python -m code` | auto: при `ENABLE_TELEGRAM=true` — сборщик + бот; при `false` — только сборщик |
+| `python -m code collector` | только сборщик (без токена, без Telegram-уведомлений) |
+| `python -m code bot` | только Telegram-бот (команды, Telegram-чаты, доставка уведомлений); требует `ENABLE_TELEGRAM=true` и токен |
+| `python -m code.web` | веб-кабинет (FastAPI + uvicorn) |
+| `python -m code.report` | отчёт по БД (CLI) |
+| `python -m code.sentiment` | переклассификация/оценка тональности (CLI) |
+| `python -m code.health collector|web` | healthcheck для Docker |
 
 В Docker сервисы `collector` и `web` используют явные команды, поэтому
 `ENABLE_TELEGRAM` не заставляет их запускать лишний процесс. Сервис `bot`
@@ -330,22 +341,26 @@ python -m bot.web          # веб-кабинет
   текущего веб-пользователя: добавить/удалить слово, добавить источник по
   URL/`@каналу`, импорт слов (текст/`.txt`) и источников (YAML/файл) с заменой
   или дополнением, а также выбор модели/провайдера тональности, режима,
-  fallback-цепочки и порогов. Те же правила и форматы, что в Telegram; изменения
-  подхватываются сборщиком в течение ~20 секунд. Новому веб-пользователю при
-  регистрации выдаются дефолтные слова и источники, как Telegram-пользователю.
-  Журнал при этом остаётся общим: все аккаунты пополняют один сбор упоминаний
-  организации; в журнале/сводке для вошедшего пользователя показываются метки
-  его копий (если они есть), иначе — общие.
+  fallback-цепочки и порогов. Там же — **«Смена пароля»** (текущий пароль,
+  новый пароль не короче 8 символов). Те же правила и форматы, что в Telegram;
+  изменения подхватываются сборщиком в течение ~20 секунд. Новому
+  веб-пользователю при регистрации выдаются дефолтные слова и источники, как
+  Telegram-пользователю. Журнал при этом остаётся общим: все аккаунты пополняют
+  один сбор упоминаний организации; в журнале/сводке для вошедшего пользователя
+  показываются метки его копий (если они есть), иначе — общие.
 - **Регистрация** (`/register`) — логин (3–64 символа: буквы/цифры/`._@-`) и
   пароль (от 8 символов). Включается `WEB_REGISTRATION_ENABLED=true` (по
-  умолчанию); `false` — только аккаунты из `WEB_USERS`/БД. Роль хранится в БД
-  (`admin` для `WEB_USERS`, `user` для регистрации), но разграничение прав по
-  ролям не обязательно по ТЗ и сейчас не применяется.
+  умолчанию); `false` — только уже созданные аккаунты. Роль хранится в БД
+  (`admin` для `WEB_USERS` и администратора по умолчанию, `user` для
+  регистрации), но разграничение прав по ролям не обязательно по ТЗ и сейчас
+  не применяется.
 - **Авторизация:** логин/пароль, пароли — PBKDF2-SHA256 хеши; сессионная
   cookie; выход через POST. Аккаунты хранятся в таблице `web_users` и связаны с
   записью в `users` (отрицательный `user_id`), поэтому у веб-пользователя свои
   слова/источники, но нет Telegram-уведомлений. `ALLOWED_USER_IDS` к вебу не
-  относится.
+  относится. При пустом `WEB_USERS` создаётся администратор `admin` / `admin`;
+  после смены пароля в `/settings` его источник становится `local`, и
+  `WEB_USERS` больше не перезаписывает пароль при перезапуске.
 - **Безопасность:** ответы с `X-Robots-Tag: noindex, nofollow`, `X-Frame-Options:
   DENY`, `Cache-Control: no-store`. Для публичного доступа ставьте перед
   кабинетом reverse proxy с HTTPS (Caddy/nginx); сам кабинет отдаёт HTTP.
@@ -484,10 +499,10 @@ privacy mode). История чата недоступна — бот види�
 - **CLI:**
 
   ```bash
-  python -m bot.importer keywords keywords.txt --user-id 123456789
-  python -m bot.importer keywords keywords.txt --user-id 123456789 --replace
-  python -m bot.importer sources sources.yaml --user-id 123456789
-  python -m bot.importer sources sources.yaml --user-id 123456789 --replace
+  python -m code.importer keywords keywords.txt --user-id 123456789
+  python -m code.importer keywords keywords.txt --user-id 123456789 --replace
+  python -m code.importer sources sources.yaml --user-id 123456789
+  python -m code.importer sources sources.yaml --user-id 123456789 --replace
   ```
 
   Пользователь должен уже быть в базе (писал боту). После CLI-импорта, если бот
@@ -505,7 +520,7 @@ privacy mode). История чата недоступна — бот види�
 
 - RSS/Atom: `entry.author`, `dc:creator`, `creator`; HTML очищается. Если автор —
   URL (например, Smart-Lab), сохраняется последний сегмент пути (читаемое имя)
-  либо домен; см. `_clean_author` в `bot/sources/rss.py`.
+  либо домен; см. `_clean_author` в `code/sources/rss.py`.
 - Google News/Дзен: автора в выдаче нет; издание уже в `source_title`
   («Google News: <издание>»), `author` пустой → «не указан».
 - Telegram: для канала/чата — название; для группы — имя автора сообщения
@@ -529,12 +544,12 @@ privacy mode). История чата недоступна — бот види�
   тональности запись выполняется после попытки классификации; при выключенной —
   сразу после сохранения.
 
-### Отчёт `bot.report`
+### Отчёт `code.report`
 
 ```bash
-python -m bot.report --since 30d --group-by source,author
-python -m bot.report --since 30d --group-by source,author --format csv --output report.csv
-python -m bot.report --since 7d --group-by day --format xlsx --output report.xlsx
+python -m code.report --since 30d --group-by source,author
+python -m code.report --since 30d --group-by source,author --format csv --output report.csv
+python -m code.report --since 7d --group-by day --format xlsx --output report.xlsx
 ```
 
 - `--since`: `30d`, `24h`, дата `2026-01-01`, `all`.
@@ -651,7 +666,7 @@ SENTIMENT_PROMPT_VERSION=v1
   стоимость, сырой ответ), но тональные колонки скрыты в журнале/сводке/экспорте
   и не влияют на выводы; в карточке — пометка о теневом режиме.
 - `active`: тональность отображается в журнале, карточке, сводке, CSV/XLSX и
-  `bot.report`.
+  `code.report`.
 - `off` или `SENTIMENT_ENABLED=false`: слой выключен.
 
 ### Личные настройки тональности в веб-кабинете
@@ -719,7 +734,7 @@ HF_TIMEOUT_SEC=60
 Переклассификация истории:
 
 ```bash
-python -m bot.sentiment --reclassify --since all --provider finrubert --force
+python -m code.sentiment --reclassify --since all --provider finrubert --force
 ```
 
 В Docker: `INSTALL_ML=true` по умолчанию и `docker compose up -d --build` — в образ
@@ -733,13 +748,13 @@ python -m bot.sentiment --reclassify --since all --provider finrubert --force
 ```bash
 # переклассифицировать за период (идемпотентно по uid, provider, model, prompt_version)
 # без --provider: у каждого пользователя применяются его личные настройки
-python -m bot.sentiment --reclassify --since 30d
+python -m code.sentiment --reclassify --since 30d
 # --provider перекрывает модель/провайдера для всех обрабатываемых копий
-python -m bot.sentiment --reclassify --since 30d --provider llm
-python -m bot.sentiment --reclassify --since 7d --provider jev --force --limit 100
+python -m code.sentiment --reclassify --since 30d --provider llm
+python -m code.sentiment --reclassify --since 7d --provider jev --force --limit 100
 
 # оценка на размеченной выборке (CSV с колонками uid;label или JSONL)
-python -m bot.sentiment --evaluate labels.csv --json-output metrics.json
+python -m code.sentiment --evaluate labels.csv --json-output metrics.json
 ```
 
 `--evaluate` считает accuracy, macro F1, precision/recall/F1 по классам и
@@ -768,7 +783,7 @@ python -m bot.sentiment --evaluate labels.csv --json-output metrics.json
 | Таблица | Что хранит |
 |---|---|
 | `users` | `user_id`, имя, username, даты, `paused`, `defaults_seeded`, `bot_started` (у веб-пользователей `user_id` отрицательный, `bot_started=0`) |
-| `web_users` | веб-аккаунты: `login`, `password_hash`, `user_id`, `role`, `source` (`env`/`registration`), `created_at`, `active` |
+| `web_users` | веб-аккаунты: `login`, `password_hash`, `user_id`, `role`, `source` (`env`/`registration`/`default`/`local`), `created_at`, `active` |
 | `user_settings` | личные переопределения настроек (JSON-значения): провайдер/режим/пороги тональности |
 | `user_keywords` | личные слова: фраза, нормализованный вид, вид (keyword/exclusion/regex), активность |
 | `user_sources` | личные источники: `source_id`, тип, параметры, селекторы forum, интервал |
@@ -872,19 +887,19 @@ TELEGRAM_PROXY=socks5://127.0.0.1:1080
 
 ```bash
 pip install -r requirements-dev.txt
-pytest -q                       # 110 тестов
-python -m bot.check             # источники по умолчанию и слова из файла
-python -m bot.check --user-id 123456789
-python -m bot.check --source dzen --full
-python -m bot.report --since 30d --group-by source,author
-python -m bot.web --hash-password --login admin
+pytest -q                       # 111 тестов
+python -m code.check             # источники по умолчанию и слова из файла
+python -m code.check --user-id 123456789
+python -m code.check --source dzen --full
+python -m code.report --since 30d --group-by source,author
+python -m code.web --hash-password --login admin
 ```
 
 Структура:
 
 ```
-bot/
-├── __main__.py        python -m bot [collector|bot|full]
+code/
+├── __main__.py        python -m code [collector|bot|full]
 ├── app.py             aiogram (команды, чаты, уведомления)
 ├── collector.py       сбор без Telegram
 ├── config.py          YAML + .env, валидация, SourceConfig
@@ -893,7 +908,7 @@ bot/
 ├── monitor.py         опрос источников, очередь уведомлений, синхронизация настроек
 ├── notifier.py        форматирование уведомлений/сводок/результатов
 ├── mentions_log.py    JSONL/CSV writer с идемпотентностью
-├── report.py          bot.report, CSV/XLSX, агрегаты
+├── report.py          code.report, CSV/XLSX, агрегаты
 ├── sentiment.py       провайдеры тональности, правила, предохранитель, CLI
 ├── storage.py         SQLite, миграции, очередь уведомлений, фильтры/тональность
 ├── handlers.py        команды, кнопки, FSM, /export, ALLOWED_USER_IDS
@@ -904,13 +919,22 @@ bot/
 ├── timeutil.py        часовые пояса с fallback
 ├── web/               FastAPI-приложение, шаблоны, статика, фильтры/запросы
 └── sources/           rss, telegram_web, telegram_bot, forum, pulse
-tests/                 pytest (110)
+tests/                 pytest (111)
 config/                config.yaml, keywords.txt, sources.example.yaml
 models/                FinRuBERT (Git LFS; копируется в Docker-образ)
 .github/workflows/     pytest + сборка Docker-образа
 run.sh, run.bat        локальный запуск бота/сборщика
 Dockerfile, docker-compose.yml
 ```
+
+Рабочие материалы (ТЗ, черновики, старые списки, `bot_credentials.txt`) лежат в
+`materials/` — папка исключена из git. Файлы зависимостей `requirements*.txt`
+остаются в корне и отслеживаются.
+
+Пакет называется `code`; это имя совпадает со стандартным модулем Python
+`code`, который использует `pdb`/`pytest`. В `code/__init__.py` добавлен
+небольшой слой совместимости, переэкспортирующий API stdlib `code`; не удаляйте
+его, иначе отладка и тесты могут перестать запускаться.
 
 CI (`.github/workflows/ci.yml`) запускает тесты и `docker build`.
 

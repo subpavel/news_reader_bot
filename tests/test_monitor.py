@@ -3,12 +3,12 @@ from pathlib import Path
 
 import pytest
 
-from bot.config import AppSettings, SourceConfig
-from bot.keywords import KeywordMatcher
-from bot.mentions_log import MentionsLog
-from bot.models import NewsItem
-from bot.monitor import Monitor, SourceInstance
-from bot.storage import Storage, make_title_hash
+from code.config import AppSettings, SourceConfig
+from code.keywords import KeywordMatcher
+from code.mentions_log import MentionsLog
+from code.models import NewsItem
+from code.monitor import Monitor, SourceInstance
+from code.storage import Storage, make_title_hash
 
 
 class FakeNotifier:
@@ -251,7 +251,7 @@ async def test_pause_blocks_notifications(workdir: Path, keywords_file: Path) ->
 
 @pytest.mark.asyncio
 async def test_telegram_chat_per_user(workdir: Path, keywords_file: Path) -> None:
-    from bot.sources.telegram_bot import TelegramSource
+    from code.sources.telegram_bot import TelegramSource
 
     storage = await setup_storage(workdir)
     try:

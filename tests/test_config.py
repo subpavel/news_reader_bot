@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pytest
 
-import bot.config as config_module
-from bot.config import ConfigError, load_settings
+import code.config as config_module
+from code.config import ConfigError, load_settings
 
 PROJECT = Path(__file__).resolve().parent.parent
 

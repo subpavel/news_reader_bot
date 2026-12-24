@@ -29,9 +29,9 @@ services:
   collector:
     <<: *common
     container_name: news-reader-collector
-    command: ["python", "-m", "bot", "collector"]
+    command: ["python", "-m", "code", "collector"]
     healthcheck:
-      test: ["CMD", "python", "-m", "bot.health", "collector"]
+      test: ["CMD", "python", "-m", "code.health", "collector"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -41,11 +41,11 @@ services:
   web:
     <<: *common
     container_name: news-reader-web
-    command: ["python", "-m", "bot.web"]
+    command: ["python", "-m", "code.web"]
     ports:
       - "${WEB_PORT:-8080}:${WEB_PORT:-8080}"
     healthcheck:
-      test: ["CMD", "python", "-m", "bot.health", "web"]
+      test: ["CMD", "python", "-m", "code.health", "web"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -58,4 +58,4 @@ services:
     <<: *common
     container_name: news-reader-bot
     profiles: ["telegram"]
-    command: ["python", "-m", "bot", "bot"]
+    command: ["python", "-m", "code", "bot"]

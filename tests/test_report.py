@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from bot.config import SourceConfig
-from bot.models import NewsItem
-from bot.report import (
+from code.config import SourceConfig
+from code.models import NewsItem
+from code.report import (
     build_report,
     build_summary,
     detail_rows_csv,
@@ -17,7 +17,7 @@ from bot.report import (
     summary_to_table,
     summary_to_xlsx,
 )
-from bot.storage import Storage
+from code.storage import Storage
 
 
 def rows_for_summary() -> list[dict]:

@@ -22,7 +22,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 ARG INSTALL_ML=true
 RUN if [ "$INSTALL_ML" = "true" ]; then pip install --no-cache-dir -r requirements-ml.txt; fi
 
-COPY bot ./bot
+COPY code ./code
 COPY config ./config
 # Локальная FinRuBERT: файлы модели лежат в models/finrubert (git LFS)
 # и копируются в образ.
@@ -44,4 +44,4 @@ USER bot
 
 VOLUME ["/app/data"]
 
-CMD ["python", "-m", "bot"]
+CMD ["python", "-m", "code"]

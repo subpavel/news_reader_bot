@@ -266,7 +266,7 @@ class AppSettings(BaseModel):
     mentions_log_path: str = "data/mentions.jsonl"
     mentions_csv_path: str = "data/mentions.csv"
 
-    # Веб-кабинет (запускается отдельным процессом python -m bot.web).
+    # Веб-кабинет (запускается отдельным процессом python -m code.web).
     web_enabled: bool = True
     web_host: str = "0.0.0.0"
     web_port: int = 8080

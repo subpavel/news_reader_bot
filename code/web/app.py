@@ -39,6 +39,8 @@ from ..sentiment import (
 from ..storage import Storage
 from ..timeutil import get_timezone
 from .auth import (
+    DEFAULT_ADMIN_LOGIN,
+    DEFAULT_ADMIN_PASSWORD,
     csrf_token,
     current_user,
     hash_password,
@@ -110,12 +112,30 @@ def create_app(settings: AppSettings | None = None, *, storage: Storage | None =
             user_id = await st.ensure_env_web_account(login, password_hash, role="admin")
             if user_id is not None:
                 await seed_user_defaults(settings, st, user_id)
+        if await st.web_admin_count() == 0:
+            existing = await st.get_web_account(DEFAULT_ADMIN_LOGIN)
+            if existing is None:
+                user_id = await st.create_web_account(
+                    DEFAULT_ADMIN_LOGIN,
+                    hash_password(DEFAULT_ADMIN_PASSWORD),
+                    role="admin",
+                    source="default",
+                )
+                if user_id is not None:
+                    await seed_user_defaults(settings, st, user_id)
+                logger.warning(
+                    "Создан администратор %s с паролем по умолчанию — смените его в /settings",
+                    DEFAULT_ADMIN_LOGIN,
+                )
+            else:
+                await st.promote_web_admin(DEFAULT_ADMIN_LOGIN)
+                await seed_user_defaults(settings, st, int(existing["user_id"]))
+                logger.warning(
+                    "Пользователь %s назначен администратором", DEFAULT_ADMIN_LOGIN
+                )
         accounts = await st.web_account_count()
-        if accounts == 0 and not settings.web_registration_enabled:
-            raise RuntimeError(
-                "Нет веб-пользователей: задайте WEB_USERS в .env "
-                "или включите регистрацию (WEB_REGISTRATION_ENABLED=true)"
-            )
+        if accounts == 0:
+            raise RuntimeError("Не удалось создать администратора веб-кабинета")
         try:
             await backfill_search_text(settings, st)
         except Exception:  # pragma: no cover - поиск не критичен для старта
@@ -371,6 +391,9 @@ def create_app(settings: AppSettings | None = None, *, storage: Storage | None =
                 "sentiment_overrides": {
                     key for key in SENTIMENT_OVERRIDE_KEYS if key in overrides
                 },
+                "default_password": verify_password(
+                    DEFAULT_ADMIN_PASSWORD, str(account.get("password_hash") or "")
+                ),
                 "msg": request.query_params.get("msg") or "",
                 "err": request.query_params.get("err") or "",
             }
@@ -594,6 +617,38 @@ def create_app(settings: AppSettings | None = None, *, storage: Storage | None =
                 " фоновой задачей, если тональность включена в .env."
             )
         )
+
+    @app.post("/settings/password", response_class=HTMLResponse)
+    async def settings_password(request: Request):
+        user, _ = await _settings_user(request)
+        if isinstance(user, RedirectResponse):
+            return user
+        form = await request.form()
+        if not verify_csrf(request, str(form.get("csrf") or "")):
+            return HTMLResponse("Ошибка CSRF-токена", status_code=400)
+        storage = request.app.state.storage
+        account = await storage.get_web_account(user)
+        if account is None:
+            request.session.clear()
+            return RedirectResponse("/login", status_code=303)
+        current = str(form.get("current_password") or "")
+        new_password = str(form.get("new_password") or "")
+        new_password2 = str(form.get("new_password2") or "")
+        error: str | None = None
+        if not verify_password(current, str(account.get("password_hash") or "")):
+            error = "Текущий пароль неверный"
+        elif len(new_password) < 8:
+            error = "Новый пароль должен быть не короче 8 символов"
+        elif new_password != new_password2:
+            error = "Новые пароли не совпадают"
+        elif new_password == current:
+            error = "Новый пароль должен отличаться от текущего"
+        if error is not None:
+            return _settings_redirect(err=error)
+        updated = await storage.update_web_password(user, hash_password(new_password))
+        if not updated:
+            return _settings_redirect(err="Не удалось изменить пароль")
+        return _settings_redirect(msg="Пароль изменён.")
 
     @app.post("/settings/keywords/add", response_class=HTMLResponse)
     async def settings_add_keyword(request: Request):

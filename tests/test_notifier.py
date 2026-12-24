@@ -1,9 +1,9 @@
 from datetime import datetime, timezone
 from pathlib import Path
 
-from bot.config import AppSettings
-from bot.models import NewsItem
-from bot.notifier import MAX_MESSAGE_LEN, Notifier
+from code.config import AppSettings
+from code.models import NewsItem
+from code.notifier import MAX_MESSAGE_LEN, Notifier
 
 
 def make_notifier() -> Notifier:

@@ -2,7 +2,7 @@
 # Пример файла импорта источников ПОЛЬЗОВАТЕЛЯ.
 #
 # Скопируйте нужные блоки в свой файл или загрузите файл боту командой
-# /import_sources (или через CLI: python -m bot.importer sources FILE --user-id ID).
+# /import_sources (или через CLI: python -m code.importer sources FILE --user-id ID).
 # Импорт добавляет/обновляет источники в личном наборе пользователя,
 # не затрагивая других пользователей и config/config.yaml.
 #

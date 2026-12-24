@@ -4,10 +4,10 @@
 пользователю (user_id).
 
 Запуск из командной строки:
-    python -m bot.importer keywords keywords.txt --user-id 123456789
-    python -m bot.importer keywords keywords.txt --user-id 123456789 --replace
-    python -m bot.importer sources sources.yaml --user-id 123456789
-    python -m bot.importer sources sources.yaml --user-id 123456789 --replace
+    python -m code.importer keywords keywords.txt --user-id 123456789
+    python -m code.importer keywords keywords.txt --user-id 123456789 --replace
+    python -m code.importer sources sources.yaml --user-id 123456789
+    python -m code.importer sources sources.yaml --user-id 123456789 --replace
 
 В боте то же самое делают команды /import_keywords и /import_sources.
 """
@@ -152,7 +152,7 @@ async def _sqlite_connect(settings: AppSettings) -> Storage:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="python -m bot.importer",
+        prog="python -m code.importer",
         description="Импорт ключевых слов и источников из файлов (для пользователя)",
     )
     subparsers = parser.add_subparsers(dest="kind", required=True)

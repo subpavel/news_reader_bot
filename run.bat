@@ -28,5 +28,5 @@ if not exist ".env" (
     exit /b 1
 )
 
-".venv\Scripts\python.exe" -m bot
+".venv\Scripts\python.exe" -m code
 endlocal

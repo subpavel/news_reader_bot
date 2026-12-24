@@ -11,11 +11,10 @@ logs/
 *.log
 
 # --- Рабочие материалы (не для публикации) ---
+materials/
 /*.txt
-!requirements.txt
-!requirements-dev.txt
-!requirements-ml.txt
 ~$*
+torchinductor_*/
 
 # --- Python ---
 __pycache__/
