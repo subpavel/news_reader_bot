@@ -562,7 +562,15 @@ class FinRuBertProvider(BaseProvider):
         ).strip()
         if not text:
             raise SentimentProviderError("FinRuBERT: пустой текст")
-        return await asyncio.to_thread(self._classify_sync, text)
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(self._classify_sync, text),
+                timeout=float(self.settings.hf_timeout_sec),
+            )
+        except TimeoutError as exc:
+            raise SentimentProviderError(
+                f"FinRuBERT: превышен таймаут {self.settings.hf_timeout_sec} с"
+            ) from exc
 
 
 PROVIDER_CLASSES: dict[str, type[BaseProvider]] = {
@@ -641,12 +649,9 @@ SENTIMENT_OVERRIDE_KEYS = (
     "llm_max_retries",
     # Параметры локальной FinRuBERT.
     "hf_model",
-    "hf_cache_dir",
     "hf_device",
     "hf_max_length",
     "hf_timeout_sec",
-    "hf_local_files_only",
-    "hf_token",
     # Параметры словарного rule.
     "rule_positive_words",
     "rule_negative_words",
@@ -828,12 +833,9 @@ class SentimentService:
             return (
                 name,
                 settings.hf_model,
-                settings.hf_cache_dir,
                 settings.hf_device,
                 settings.hf_max_length,
                 settings.hf_timeout_sec,
-                settings.hf_local_files_only,
-                settings.hf_token,
             )
         if name == "rule":
             return (

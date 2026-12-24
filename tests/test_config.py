@@ -130,14 +130,12 @@ def test_hf_env_overrides(
 ) -> None:
     monkeypatch.setenv("ENABLE_TELEGRAM", "false")
     monkeypatch.setenv("HF_MODEL", "local/model")
-    monkeypatch.setenv("HF_CACHE_DIR", "models")
     monkeypatch.setenv("HF_DEVICE", "cpu")
     monkeypatch.setenv("HF_MAX_LENGTH", "256")
-    monkeypatch.setenv("HF_LOCAL_FILES_ONLY", "true")
+    monkeypatch.setenv("HF_TIMEOUT_SEC", "45")
     monkeypatch.setenv("SENTIMENT_PROVIDER", "finrubert")
     settings = load_settings(isolated_config, require_token=False)
     assert settings.sentiment_provider == "finrubert"
     assert settings.hf_model == "local/model"
-    assert settings.hf_cache_dir == "models"
     assert settings.hf_max_length == 256
-    assert settings.hf_local_files_only is True
+    assert settings.hf_timeout_sec == 45

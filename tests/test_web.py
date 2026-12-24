@@ -467,6 +467,14 @@ async def test_per_user_sentiment_settings_ui(
             page = client.get("/settings")
             assert "Тональность" in page.text
             assert "FinRuBERT" in page.text
+            assert 'name="hf_cache_dir"' not in page.text
+            assert 'name="hf_token"' not in page.text
+            assert 'name="hf_local_files_only"' not in page.text
+            assert 'name="hf_model"' in page.text
+            assert 'name="hf_device"' in page.text
+            assert 'name="hf_max_length"' in page.text
+            assert 'name="hf_timeout_sec"' in page.text
+            assert "Каталог кэша" not in page.text
             csrf = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
             saved = client.post(
                 "/settings/sentiment",
@@ -495,12 +503,9 @@ async def test_per_user_sentiment_settings_ui(
                     "llm_timeout_sec": "20",
                     "llm_max_retries": "0",
                     "hf_model": "local/test",
-                    "hf_cache_dir": "models/test",
                     "hf_device": "cpu",
                     "hf_max_length": "256",
                     "hf_timeout_sec": "30",
-                    "hf_local_files_only": "1",
-                    "hf_token": "hf-secret",
                     "rule_positive_words": "хорош\\w*",
                     "rule_negative_words": "плох\\w*",
                 },
@@ -522,8 +527,8 @@ async def test_per_user_sentiment_settings_ui(
             assert json.loads(raw["jev_api_key"]) == "secret-jev"
             assert json.loads(raw["llm_temperature"]) == 0.2
             assert json.loads(raw["hf_model"]) == "local/test"
-            assert effective.hf_local_files_only is True
-            assert json.loads(raw["hf_token"]) == "hf-secret"
+            assert effective.hf_max_length == 256
+            assert effective.hf_timeout_sec == 30
             assert json.loads(raw["rule_positive_words"]) == "хорош\\w*"
             # у другого пользователя своих настроек нет — действуют значения .env
             other_id = await storage.create_web_account(

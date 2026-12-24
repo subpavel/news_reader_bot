@@ -1,4 +1,5 @@
 import json
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -315,9 +316,7 @@ async def test_rule_provider_uses_settings_patterns() -> None:
 def test_resolve_local_finrubert_model(workdir: Path) -> None:
     model_dir = workdir / "finrubert"
     model_dir.mkdir()
-    settings = make_settings(
-        hf_model=str(model_dir), hf_local_files_only=False
-    )
+    settings = make_settings(hf_model=str(model_dir))
     reference, is_local = resolve_hf_model(settings)
     assert is_local is True
     assert reference == str(model_dir.resolve())
@@ -326,8 +325,15 @@ def test_resolve_local_finrubert_model(workdir: Path) -> None:
 def test_finrubert_never_downloads_missing_model(workdir: Path) -> None:
     settings = make_settings(
         hf_model=str(workdir / "does-not-exist"),
-        hf_local_files_only=False,
     )
     provider = FinRuBertProvider(settings)
     with pytest.raises(SentimentProviderError, match="Скачивание"):
         provider._load()
+
+@pytest.mark.asyncio
+async def test_finrubert_timeout(workdir: Path) -> None:
+    settings = make_settings(hf_timeout_sec=1)
+    provider = FinRuBertProvider(settings)
+    provider._classify_sync = lambda text: time.sleep(1.2)  # type: ignore[method-assign]
+    with pytest.raises(SentimentProviderError, match="таймаут"):
+        await provider.classify({"title": "АВО тест", "text": ""}, None)

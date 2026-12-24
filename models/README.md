@@ -17,13 +17,14 @@
 
 ```env
 HF_MODEL=models/finrubert
-HF_CACHE_DIR=
-HF_LOCAL_FILES_ONLY=true
+HF_DEVICE=cpu
+HF_MAX_LENGTH=512
+HF_TIMEOUT_SEC=60
 ```
 
 `HF_HUB_OFFLINE=1` и `TRANSFORMERS_OFFLINE=1` выставляются кодом перед
-загрузкой; `HF_CACHE_DIR`/`HF_TOKEN`/`HF_LOCAL_FILES_ONLY` оставлены для
-совместимости и не включают сетевую загрузку.
+загрузкой; `HF_CACHE_DIR`/`HF_TOKEN`/`HF_LOCAL_FILES_ONLY` не используются и
+не включают сетевую загрузку.
 
 Веса `pytorch_model.bin` (~111,4 МиБ) больше лимита GitHub 100 МиБ, поэтому
 файл хранится в git через **Git LFS** (см. `.gitattributes`). После клона

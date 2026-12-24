@@ -181,26 +181,22 @@
         <label>Модель HF (HF_MODEL, локальная папка)
           <input type="text" name="hf_model" value="{{ sentiment.hf_model }}" placeholder="models/finrubert">
         </label>
-        <label>Каталог кэша HF (HF_CACHE_DIR; не используется)
-          <input type="text" name="hf_cache_dir" value="{{ sentiment.hf_cache_dir }}" placeholder="">
-        </label>
         <label>Устройство (HF_DEVICE)
           <input type="text" name="hf_device" value="{{ sentiment.hf_device }}" placeholder="cpu">
         </label>
         <label>Максимум токенов (HF_MAX_LENGTH)
           <input type="number" name="hf_max_length" min="64" max="2048" step="64" value="{{ sentiment.hf_max_length }}">
         </label>
-        <label>Таймаут, сек (HF_TIMEOUT_SEC)
+        <label>Таймаут инференса, сек (HF_TIMEOUT_SEC)
           <input type="number" name="hf_timeout_sec" min="1" max="300" step="1" value="{{ sentiment.hf_timeout_sec }}">
         </label>
-        <label>HF_TOKEN (не используется — скачивание отключено)
-          <input type="password" name="hf_token" value="{{ sentiment.hf_token }}" autocomplete="off">
-        </label>
-        <label class="checkline">
-          <input type="checkbox" name="hf_local_files_only" value="1" {% if sentiment.hf_local_files_only %}checked{% endif %}>
-          только локальные файлы (скачивание отключено принудительно)
-        </label>
       </div>
+      <p class="muted">
+        Модель полностью локальная: используется только папка
+        <code>{{ sentiment.hf_model }}</code>, скачивание из Hugging Face
+        отключено принудительно (<code>HF_HUB_OFFLINE=1</code>,
+        <code>TRANSFORMERS_OFFLINE=1</code>). Других параметров у FinRuBERT нет.
+      </p>
     </details>
     <details>
       <summary>Jev (AITUNNEL)</summary>

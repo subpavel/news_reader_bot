@@ -503,15 +503,12 @@ LLM_TEMPERATURE=0
 LLM_TIMEOUT_SEC=30
 LLM_MAX_RETRIES=2
 # Локальная модель FinRuBERT: только файлы в models/finrubert, без скачивания.
-# HF_CACHE_DIR/HF_LOCAL_FILES_ONLY/HF_TOKEN оставлены для совместимости,
-# но сетевые загрузки принудительно отключены.
+# HF_CACHE_DIR/HF_LOCAL_FILES_ONLY/HF_TOKEN не используются: загрузка только
+# из локальной папки, сетевые загрузки принудительно отключены.
 HF_MODEL=models/finrubert
-HF_CACHE_DIR=
 HF_DEVICE=cpu
 HF_MAX_LENGTH=512
 HF_TIMEOUT_SEC=60
-HF_LOCAL_FILES_ONLY=true
-HF_TOKEN=
 # Словарные шаблоны rule (регулярные выражения); по умолчанию — встроенные.
 RULE_POSITIVE_WORDS=поддерж\w*|одобр\w*|поздрав\w*|поблагодар\w*|призна\w+ заслуг|защит\w*|в поддержку|конструктивн\w+ предложен\w*|высоко оцени\w*
 RULE_NEGATIVE_WORDS=критик\w*|раскритик\w*|обвин\w*|скандал\w*|претенз\w*|провал\w*|мошенн\w*|обман\w*|негативн\w*|возмущ\w*|жалоб\w*|дискредит\w*
@@ -543,8 +540,8 @@ SENTIMENT_PROMPT_VERSION=v1
   **Git LFS**: `pytorch_model.bin` весит ~111,4 МиБ, что больше лимита GitHub
   100 МиБ. После клона выполните `git lfs pull`; CI делает checkout с
   `lfs: true`. Модель работает на CPU, скачивание из Hugging Face отключено:
-  `HF_LOCAL_FILES_ONLY=true`, а при локальной папке дополнительно
-  выставляются `HF_HUB_OFFLINE=1`/`TRANSFORMERS_OFFLINE=1`. Если файлов модели
+  `HF_HUB_OFFLINE=1`/`TRANSFORMERS_OFFLINE=1` выставляются принудительно.
+  `HF_CACHE_DIR`, `HF_TOKEN`, `HF_LOCAL_FILES_ONLY` не используются. Если файлов модели
   нет, FinRuBERT завершится ошибкой «локальная модель не найдена», без сетевого
   fallback. Для неё ставятся отдельные зависимости:
   `pip install -r requirements-ml.txt` (torch + transformers; в Docker
@@ -602,11 +599,10 @@ SENTIMENT_PROMPT_VERSION=v1
 В блоке «Параметры моделей» все параметры каждой модели выведены
 текстовыми полями и могут быть переопределены лично:
 
-- **FinRuBERT:** `HF_MODEL`, `HF_CACHE_DIR`, `HF_DEVICE`, `HF_MAX_LENGTH`,
-  `HF_TIMEOUT_SEC`, `HF_LOCAL_FILES_ONLY`, `HF_TOKEN`;
-  `HF_CACHE_DIR`/`HF_TOKEN`/`HF_LOCAL_FILES_ONLY` оставлены для совместимости —
-  загрузка всегда идёт только из локальной папки `HF_MODEL`, сетевые
-  скачивания отключены принудительно;
+- **FinRuBERT:** `HF_MODEL`, `HF_DEVICE`, `HF_MAX_LENGTH`,
+  `HF_TIMEOUT_SEC`; загрузка всегда идёт только из локальной папки `HF_MODEL`,
+  а `HF_HUB_OFFLINE=1`/`TRANSFORMERS_OFFLINE=1` выставляются принудительно.
+  `HF_CACHE_DIR`, `HF_TOKEN`, `HF_LOCAL_FILES_ONLY` удалены — скачивания нет;
 - **Jev:** `JEV_BASE_URL`, `JEV_API_KEY`, `JEV_MODEL`, `JEV_TIMEOUT_SEC`,
   `JEV_MAX_RETRIES`;
 - **LLM:** `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_TEMPERATURE`,
@@ -615,7 +611,7 @@ SENTIMENT_PROMPT_VERSION=v1
 - **Manual / none:** параметров модели нет.
 
 Значения `.env` — значения по умолчанию. При личном переопределении API-ключи
-и `HF_TOKEN` сохраняются в `user_settings` в открытом виде, поэтому используйте
+Jev/LLM сохраняются в `user_settings` в открытом виде, поэтому используйте
 кабинет только в доверенной среде (и HTTPS во внешнем контуре). Классификация
 выполняется **для каждой копии пользователя отдельно** — у двух пользователей
 один и тот же пост может иметь разных провайдеров, разные параметры моделей и
@@ -637,8 +633,9 @@ SENTIMENT_ENABLED=true
 SENTIMENT_PROVIDER=finrubert
 SENTIMENT_FALLBACK_CHAIN=finrubert,rule,manual
 HF_MODEL=models/finrubert
-HF_CACHE_DIR=
-HF_LOCAL_FILES_ONLY=true
+HF_DEVICE=cpu
+HF_MAX_LENGTH=512
+HF_TIMEOUT_SEC=60
 ```
 
 Модель должна уже лежать в `models/finrubert` (файлы `config.json`,
@@ -801,7 +798,7 @@ TELEGRAM_PROXY=socks5://127.0.0.1:1080
 
 ```bash
 pip install -r requirements-dev.txt
-pytest -q                       # 109 тестов
+pytest -q                       # 110 тестов
 python -m bot.check             # источники по умолчанию и слова из файла
 python -m bot.check --user-id 123456789
 python -m bot.check --source dzen --full
@@ -833,7 +830,7 @@ bot/
 ├── timeutil.py        часовые пояса с fallback
 ├── web/               FastAPI-приложение, шаблоны, статика, фильтры/запросы
 └── sources/           rss, telegram_web, telegram_bot, forum, pulse
-tests/                 pytest (109)
+tests/                 pytest (110)
 config/                config.yaml, keywords.txt, sources.example.yaml
 models/                FinRuBERT (Git LFS; копируется в Docker-образ)
 .github/workflows/     pytest + сборка Docker-образа

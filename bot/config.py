@@ -296,14 +296,9 @@ class AppSettings(BaseModel):
     llm_max_retries: int = 2
     # Локальная модель FinRuBERT — только файлы в models/ (без скачивания).
     hf_model: str = "models/finrubert"
-    # HF_CACHE_DIR/HF_TOKEN/HF_LOCAL_FILES_ONLY оставлены для совместимости:
-    # внутри провайдера скачивание из Hugging Face принудительно отключено.
-    hf_cache_dir: str = ""
     hf_device: str = "cpu"
     hf_max_length: int = 512
     hf_timeout_sec: int = 60
-    hf_local_files_only: bool = True
-    hf_token: str = ""
     # Словарные шаблоны провайдера rule (регулярные выражения).
     rule_positive_words: str = (
         r"поддерж\w*|одобр\w*|поздрав\w*|поблагодар\w*|призна\w+ заслуг|"
@@ -472,9 +467,7 @@ def _apply_env_overrides(raw: dict[str, Any]) -> dict[str, Any]:
         ("LLM_API_KEY", "llm_api_key"),
         ("LLM_MODEL", "llm_model"),
         ("HF_MODEL", "hf_model"),
-        ("HF_CACHE_DIR", "hf_cache_dir"),
         ("HF_DEVICE", "hf_device"),
-        ("HF_TOKEN", "hf_token"),
         ("RULE_POSITIVE_WORDS", "rule_positive_words"),
         ("RULE_NEGATIVE_WORDS", "rule_negative_words"),
         ("SENTIMENT_PROMPT_VERSION", "sentiment_prompt_version"),
@@ -489,7 +482,6 @@ def _apply_env_overrides(raw: dict[str, Any]) -> dict[str, Any]:
         ("LLM_MAX_RETRIES", "llm_max_retries", int),
         ("HF_MAX_LENGTH", "hf_max_length", int),
         ("HF_TIMEOUT_SEC", "hf_timeout_sec", int),
-        ("HF_LOCAL_FILES_ONLY", "hf_local_files_only", _as_bool),
         ("SENTIMENT_MIN_RELEVANCE", "sentiment_min_relevance", float),
         ("SENTIMENT_NEG_THRESHOLD", "sentiment_neg_threshold", float),
         ("SENTIMENT_POS_THRESHOLD", "sentiment_pos_threshold", float),
