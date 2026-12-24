@@ -22,6 +22,11 @@
       </label>
       <button type="submit" class="primary">Войти</button>
     </form>
+    {% if registration_enabled %}
+    <p class="login-link">Нет аккаунта? <a href="/register">Зарегистрироваться</a></p>
+    {% else %}
+    <p class="login-link muted">Регистрация новых пользователей выключена.</p>
+    {% endif %}
   </main>
 </body>
 </html>

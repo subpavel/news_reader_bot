@@ -12,8 +12,9 @@ from datetime import datetime, timedelta, timezone
 import aiohttp
 import certifi
 
+from .bootstrap import seed_user_defaults
 from .config import AppSettings, SourceConfig
-from .keywords import KeywordMatcher, read_keyword_lines
+from .keywords import KeywordMatcher
 from .mentions_log import MentionsLog
 from .models import NewsItem
 from .notifier import Notifier
@@ -87,20 +88,11 @@ class Monitor:
             await self._apply_defaults_if_needed(user_id)
 
     async def _apply_defaults_if_needed(self, user_id: int) -> bool:
-        user = await self.storage.get_user(user_id)
-        if user is None:
-            return False
-        if int(user.get("defaults_seeded") or 0) == 1:
-            return False
-        await self.storage.seed_keywords(
-            user_id, read_keyword_lines(self.settings.keywords_path)
-        )
-        for cfg in self.settings.sources:
-            await self.storage.add_user_source(user_id, cfg)
-        await self.storage.mark_defaults_seeded(user_id)
-        self._defaults_ready.add(user_id)
-        logger.info("Пользователю %s выданы слова и источники по умолчанию", user_id)
-        return True
+        changed = await seed_user_defaults(self.settings, self.storage, user_id)
+        if changed:
+            self._defaults_ready.add(user_id)
+            logger.info("Пользователю %s выданы слова и источники по умолчанию", user_id)
+        return changed
 
     async def ensure_user_defaults(self, user_id: int) -> None:
         """Вызывается после регистрации пользователя: выдать дефолты и запустить опрос."""

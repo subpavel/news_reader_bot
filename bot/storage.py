@@ -50,6 +50,18 @@ CREATE TABLE IF NOT EXISTS users (
 );
 """
 
+WEB_USERS_TABLE = """
+CREATE TABLE IF NOT EXISTS web_users (
+    login         TEXT PRIMARY KEY,
+    password_hash TEXT NOT NULL,
+    user_id       INTEGER NOT NULL UNIQUE,
+    role          TEXT NOT NULL DEFAULT 'user',
+    source        TEXT NOT NULL DEFAULT 'registration',
+    created_at    TEXT NOT NULL,
+    active        INTEGER NOT NULL DEFAULT 1
+);
+"""
+
 USER_KEYWORDS_TABLE = """
 CREATE TABLE IF NOT EXISTS user_keywords (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -165,7 +177,15 @@ CREATE INDEX IF NOT EXISTS idx_user_keywords_user ON user_keywords (user_id, act
 CREATE INDEX IF NOT EXISTS idx_user_sources_user ON user_sources (user_id);
 """
 
-SCHEMA = USERS_TABLE + USER_KEYWORDS_TABLE + USER_SOURCES_TABLE + POSTS_TABLE + SEEN_TITLES_TABLE + OTHER_TABLES
+SCHEMA = (
+    USERS_TABLE
+    + WEB_USERS_TABLE
+    + USER_KEYWORDS_TABLE
+    + USER_SOURCES_TABLE
+    + POSTS_TABLE
+    + SEEN_TITLES_TABLE
+    + OTHER_TABLES
+)
 
 
 def utcnow() -> datetime:
@@ -450,6 +470,106 @@ class Storage:
                 "UPDATE users SET defaults_seeded = 1 WHERE user_id = ?", (user_id,)
             )
             await self.db.commit()
+
+    # --- веб-пользователи ---------------------------------------------
+
+    async def get_web_account(self, login: str) -> dict[str, Any] | None:
+        cursor = await self.db.execute(
+            "SELECT * FROM web_users WHERE login = ?", (str(login).strip(),)
+        )
+        row = await cursor.fetchone()
+        return dict(row) if row is not None else None
+
+    async def web_account_count(self) -> int:
+        cursor = await self.db.execute("SELECT COUNT(*) AS n FROM web_users WHERE active = 1")
+        row = await cursor.fetchone()
+        return int(row["n"]) if row is not None else 0
+
+    async def _next_web_user_id(self) -> int:
+        cursor = await self.db.execute(
+            "SELECT COALESCE(MIN(user_id), 0) AS min_id FROM users WHERE user_id < 0"
+        )
+        row = await cursor.fetchone()
+        min_id = int(row["min_id"] or 0) if row is not None else 0
+        return min_id - 1 if min_id < 0 else -1
+
+    async def _insert_web_account_locked(
+        self,
+        login: str,
+        password_hash: str,
+        *,
+        role: str = "user",
+        source: str = "registration",
+    ) -> int | None:
+        cursor = await self.db.execute("SELECT 1 FROM web_users WHERE login = ?", (login,))
+        if await cursor.fetchone() is not None:
+            return None
+        user_id = await self._next_web_user_id()
+        now = iso(utcnow())
+        await self.db.execute(
+            "INSERT INTO users "
+            "(user_id, username, first_name, first_seen_at, last_seen_at, "
+            " events_count, paused, defaults_seeded, bot_started) "
+            "VALUES (?, ?, ?, ?, ?, 0, 0, 0, 0)",
+            (user_id, login, login, now, now),
+        )
+        await self.db.execute(
+            "INSERT INTO web_users "
+            "(login, password_hash, user_id, role, source, created_at, active) "
+            "VALUES (?, ?, ?, ?, ?, ?, 1)",
+            (login, password_hash, user_id, role, source, now),
+        )
+        await self.db.commit()
+        return user_id
+
+    async def create_web_account(
+        self,
+        login: str,
+        password_hash: str,
+        *,
+        role: str = "user",
+        source: str = "registration",
+    ) -> int | None:
+        login = " ".join(str(login).split()).strip()
+        if not login:
+            return None
+        async with self._lock:
+            try:
+                return await self._insert_web_account_locked(
+                    login, password_hash, role=role, source=source
+                )
+            except Exception:
+                await self.db.rollback()
+                raise
+
+    async def ensure_env_web_account(
+        self, login: str, password_hash: str, *, role: str = "admin"
+    ) -> int | None:
+        """Создаёт/обновляет служебный аккаунт из WEB_USERS (без регистрации)."""
+        login = " ".join(str(login).split()).strip()
+        if not login:
+            return None
+        async with self._lock:
+            cursor = await self.db.execute(
+                "SELECT user_id, source FROM web_users WHERE login = ?", (login,)
+            )
+            row = await cursor.fetchone()
+            if row is not None:
+                if row["source"] == "env":
+                    await self.db.execute(
+                        "UPDATE web_users SET password_hash = ?, role = ?, active = 1 "
+                        "WHERE login = ?",
+                        (password_hash, role, login),
+                    )
+                    await self.db.commit()
+                return int(row["user_id"])
+            try:
+                return await self._insert_web_account_locked(
+                    login, password_hash, role=role, source="env"
+                )
+            except Exception:
+                await self.db.rollback()
+                raise
 
     async def set_bot_started(self, user_id: int) -> None:
         """Пользователь открыл личный чат с ботом — ему можно писать первым."""

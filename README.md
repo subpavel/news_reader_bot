@@ -49,7 +49,8 @@
   паре и дням; table/CSV/XLSX) и команда `/export` в боте.
 - **Веб-кабинет:** журнал с фильтрами и поиском, карточка упоминания, сводка с
   агрегатами и топами, экспорт CSV/XLSX, ручные отметки и ручная тональность.
-  Требует логин/пароль, без внешних CDN.
+  **Настройки слов и источников** (как в Telegram) и **регистрация**
+  веб-пользователей. Требует логин/пароль, без внешних CDN.
 - **Telegram-бот — опционально:** команды, установка слов и источников, сводка
   за сутки, поиск по истории, срочные уведомления. При `ENABLE_TELEGRAM=false`
   не запускается и токен не нужен.
@@ -90,7 +91,9 @@
   через очередь `notified=0`; сборщик только складывает совпадения в очередь.
 - **Веб-кабинет** читает ту же SQLite и показывает **общий журнал организации**:
   одинаковые посты разных пользователей (один `source_id` + `uid`) схлопываются
-  в одну запись. Персональные настройки в боте при этом остаются личными.
+  в одну запись. У каждого веб-пользователя свои слова и источники (как у
+  Telegram-пользователей), и они тоже пополняют общий журнал; уведомления в
+  Telegram веб-пользователям не отправляются.
 - **Первый опрос** источника: `initial_backfill_hours: 24` — разово присылает
   свежий архив при проверке; поставьте `0`, если нужен строгий realtime.
 - Материалы старше `max_item_age_hours` (6 ч) не уведомляются, но сохраняются и
@@ -98,8 +101,9 @@
 
 ## Быстрый старт
 
-Нужны Docker Engine с Compose **или** Python 3.12+. Для веб-кабинета
-понадобятся логин и хеш пароля (см. ниже). Токен Telegram нужен только при
+Нужны Docker Engine с Compose **или** Python 3.12+. Для веб-кабинета нужен
+хотя бы один аккаунт: можно задать `WEB_USERS` (служебный админ) или
+зарегистрироваться на странице `/register`. Токен Telegram нужен только при
 `ENABLE_TELEGRAM=true`.
 
 ### Подготовка `.env`
@@ -108,9 +112,13 @@
 cp .env.example .env
 ```
 
-Обязательные для веб-кабинета значения:
+Для входа в веб-кабинет:
 
-- `WEB_USERS=логин:хеш` — хеш пароля. Сгенерировать локально:
+- **Регистрация** — по умолчанию включена (`WEB_REGISTRATION_ENABLED=true`):
+  откройте `/register` и создайте аккаунт. Новому пользователю сразу выдаются
+  дефолтные слова/источники; их можно менять на странице `/settings`.
+- **`WEB_USERS=логин:хеш`** — служебные аккаунты (создаются/обновляются при
+  старте). Хеш пароля:
 
   ```bash
   python -m bot.web --hash-password --login admin
@@ -120,7 +128,9 @@ cp .env.example .env
 
   Команда выведет строку вида `admin:pbkdf2_sha256$260000$...`; вставьте её в
   `.env` целиком. Несколько пользователей — через запятую.
-- `WEB_SECRET_KEY` — случайная строка для подписи cookie (можно сгенерировать:
+- **`WEB_REGISTRATION_ENABLED=false`** — выключить самостоятельную регистрацию
+  (тогда нужен хотя бы один аккаунт из `WEB_USERS` или уже созданный в БД).
+- **`WEB_SECRET_KEY`** — случайная строка для подписи cookie (можно сгенерировать:
   `python -c "import secrets; print(secrets.token_urlsafe(32))"`). Если пусто,
   ключ генерируется при старте, и после перезапуска нужно войти заново.
 
@@ -129,7 +139,7 @@ cp .env.example .env
 - `ENABLE_TELEGRAM=false/true`, `TG_BOT_TOKEN`, `TELEGRAM_PROXY`,
   `ALLOWED_USER_IDS`;
 - `DB`/`TZ`/`LOG_LEVEL`, `MENTIONS_LOG_PATH`, `MENTIONS_CSV_PATH`;
-- `WEB_HOST`, `WEB_PORT`, `WEB_READONLY`;
+- `WEB_HOST`, `WEB_PORT`, `WEB_READONLY`, `WEB_REGISTRATION_ENABLED`;
 - `SENTIMENT_*` (по умолчанию тональность выключена).
 
 ### Вариант 1 — Docker (рекомендуется для сервера)
@@ -196,7 +206,8 @@ python -m bot.web          # веб-кабинет
 ### Первые шаги
 
 1. Откройте `http://localhost:8080` (или адрес сервера) и войдите под логином из
-   `WEB_USERS`. Журнал и сводка работают, даже если Telegram-бот выключен.
+   `WEB_USERS` или зарегистрируйтесь на `/register`. Журнал и сводка работают,
+   даже если Telegram-бот выключен.
 2. Проверьте, что сборщик опрашивает источники: в `data/` появятся
    `bot.sqlite3`, `mentions.jsonl`, `mentions.csv`, `collector.heartbeat`.
 3. При включённом боте отправьте ему `/start` в личном чате — появятся
@@ -240,12 +251,29 @@ python -m bot.web          # веб-кабинет
   моделью.
 - **Экспорт** (`/export?format=csv|xlsx&group=...`) — колонки совпадают с
   таблицей сводки.
+- **Настройки** (`/settings`) — личные ключевые слова и источники текущего
+  веб-пользователя: добавить/удалить слово, добавить источник по URL/`@каналу`,
+  импорт слов (текст/`.txt`) и источников (YAML/файл) с заменой или дополнением.
+  Те же правила и форматы, что в Telegram; изменения подхватываются сборщиком в
+  течение ~20 секунд. Новому веб-пользователю при регистрации выдаются дефолтные
+  слова и источники, как Telegram-пользователю. Журнал при этом остаётся общим:
+  все аккаунты пополняют один сбор упоминаний организации.
+- **Регистрация** (`/register`) — логин (3–64 символа: буквы/цифры/`._@-`) и
+  пароль (от 8 символов). Включается `WEB_REGISTRATION_ENABLED=true` (по
+  умолчанию); `false` — только аккаунты из `WEB_USERS`/БД. Роль хранится в БД
+  (`admin` для `WEB_USERS`, `user` для регистрации), но разграничение прав по
+  ролям не обязательно по ТЗ и сейчас не применяется.
 - **Авторизация:** логин/пароль, пароли — PBKDF2-SHA256 хеши; сессионная
-  cookie; выход через POST. `WEB_USERS` пуст — кабинет не стартует с понятной
-  ошибкой.
+  cookie; выход через POST. Аккаунты хранятся в таблице `web_users` и связаны с
+  записью в `users` (отрицательный `user_id`), поэтому у веб-пользователя свои
+  слова/источники, но нет Telegram-уведомлений. `ALLOWED_USER_IDS` к вебу не
+  относится.
 - **Безопасность:** ответы с `X-Robots-Tag: noindex, nofollow`, `X-Frame-Options:
   DENY`, `Cache-Control: no-store`. Для публичного доступа ставьте перед
   кабинетом reverse proxy с HTTPS (Caddy/nginx); сам кабинет отдаёт HTTP.
+  Открытая регистрация доступна всем, кто видит страницу `/register` —
+  выключите её (`WEB_REGISTRATION_ENABLED=false`) на публичном сервере, если
+  это нежелательно.
 - **Только чтение:** `WEB_READONLY=true` (по умолчанию) — ручные отметки и
   ручная тональность запрещены (POST вернёт 403). Поставьте `false`, если нужно
   редактировать.
@@ -540,7 +568,8 @@ python -m bot.sentiment --evaluate labels.csv --json-output metrics.json
 
 | Таблица | Что хранит |
 |---|---|
-| `users` | `user_id`, имя, username, даты, `paused`, `defaults_seeded`, `bot_started` |
+| `users` | `user_id`, имя, username, даты, `paused`, `defaults_seeded`, `bot_started` (у веб-пользователей `user_id` отрицательный, `bot_started=0`) |
+| `web_users` | веб-аккаунты: `login`, `password_hash`, `user_id`, `role`, `source` (`env`/`registration`), `created_at`, `active` |
 | `user_keywords` | личные слова: фраза, нормализованный вид, вид (keyword/exclusion/regex), активность |
 | `user_sources` | личные источники: `source_id`, тип, параметры, селекторы forum, интервал |
 | `posts` | материалы пользователей: `user_id`, источник, `uid`, заголовок, текст, `author`, `search_text`, ссылка, даты, `matched`, `is_match`, `notified`; поля тональности и ручные отметки |
@@ -581,7 +610,8 @@ cp -r data/mentions* config data/backup-$(date +%F)/ 2>/dev/null || true
 Основные переменные `.env`: `TG_BOT_TOKEN`, `ENABLE_TELEGRAM`,
 `ALLOWED_USER_IDS`, `TELEGRAM_PROXY`, `DATABASE_PATH`, `TZ`, `LOG_LEVEL`,
 `MENTIONS_LOG_PATH`, `MENTIONS_CSV_PATH`, `WEB_ENABLED`, `WEB_HOST`, `WEB_PORT`,
-`WEB_SECRET_KEY`, `WEB_USERS`, `WEB_READONLY`, `SENTIMENT_*`, `JEV_*`, `LLM_*`.
+`WEB_SECRET_KEY`, `WEB_USERS`, `WEB_READONLY`, `WEB_REGISTRATION_ENABLED`,
+`SENTIMENT_*`, `JEV_*`, `LLM_*`.
 Полный список — в [.env.example](.env.example). У SQLite нет логина и пароля;
 секреты бота/провайдеров и пароли веб-кабинета (в виде хешей) — только в `.env`.
 
@@ -639,7 +669,7 @@ TELEGRAM_PROXY=socks5://127.0.0.1:1080
 
 ```bash
 pip install -r requirements-dev.txt
-pytest -q                       # 97 тестов
+pytest -q                       # 99 тестов
 python -m bot.check             # источники по умолчанию и слова из файла
 python -m bot.check --user-id 123456789
 python -m bot.check --source dzen --full
@@ -671,7 +701,7 @@ bot/
 ├── timeutil.py        часовые пояса с fallback
 ├── web/               FastAPI-приложение, шаблоны, статика, фильтры/запросы
 └── sources/           rss, telegram_web, telegram_bot, forum, pulse
-tests/                 pytest (97)
+tests/                 pytest (99)
 config/                config.yaml, keywords.txt, sources.example.yaml
 .github/workflows/     pytest + сборка Docker-образа
 run.sh, run.bat        локальный запуск бота/сборщика

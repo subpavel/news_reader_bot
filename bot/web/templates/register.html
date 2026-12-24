@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Регистрация в кабинете мониторинга</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="login-page">
+  <main class="login-box">
+    <h1>Мониторинг упоминаний АВО</h1>
+    <p class="muted">Регистрация в веб-кабинете</p>
+    {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+    <form method="post" action="/register">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="next" value="{{ next }}">
+      <label>Логин
+        <input type="text" name="username" value="{{ username or '' }}" autocomplete="username" minlength="3" maxlength="64" required autofocus>
+      </label>
+      <label>Пароль (минимум 8 символов)
+        <input type="password" name="password" autocomplete="new-password" minlength="8" required>
+      </label>
+      <label>Повторите пароль
+        <input type="password" name="password2" autocomplete="new-password" minlength="8" required>
+      </label>
+      <button type="submit" class="primary">Зарегистрироваться</button>
+    </form>
+    <p class="login-link">Уже есть аккаунт? <a href="/login">Войти</a></p>
+  </main>
+</body>
+</html>

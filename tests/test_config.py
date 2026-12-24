@@ -43,6 +43,7 @@ def isolated_config(workdir: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "WEB_SECRET_KEY",
         "WEB_USERS",
         "WEB_READONLY",
+        "WEB_REGISTRATION_ENABLED",
     ):
         monkeypatch.delenv(name, raising=False)
     return path

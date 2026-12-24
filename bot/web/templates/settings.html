@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+{% block title %}Настройки мониторинга{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Мои настройки</h1>
+    <p class="muted">
+      Ваши ключевые слова и источники — как в Telegram-боте. Журнал и сводка показывают
+      общий сбор упоминаний организации. Изменения подхватываются сборщиком в течение ~20 секунд.
+    </p>
+  </div>
+  <div class="head-actions">
+    <a class="button" href="/">К журналу</a>
+  </div>
+</div>
+
+{% if msg %}<div class="alert ok">{{ msg }}</div>{% endif %}
+{% if err %}<div class="alert error">{{ err }}</div>{% endif %}
+
+<div class="grid-two">
+  <section class="card">
+    <h2>Ключевые слова ({{ keywords | length }})</h2>
+    <table class="data compact">
+      <thead><tr><th>Фраза</th><th>Вид</th><th></th></tr></thead>
+      <tbody>
+        {% for row in keywords %}
+        <tr>
+          <td>{{ row.phrase }}</td>
+          <td><span class="badge">{{ row.kind }}</span></td>
+          <td class="nowrap">
+            <form method="post" action="/settings/keywords/delete" class="inline">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input type="hidden" name="phrase" value="{{ row.phrase }}">
+              <button type="submit" class="link-button danger">Удалить</button>
+            </form>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="3" class="empty">Слов пока нет.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    <h3>Добавить слово</h3>
+    <form method="post" action="/settings/keywords/add" class="stack-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="text" name="phrase" maxlength="200" placeholder="например, АВО" required>
+      <button type="submit" class="primary">Добавить</button>
+    </form>
+
+    <h3>Импорт слов</h3>
+    <form method="post" action="/settings/keywords/import" enctype="multipart/form-data" class="stack-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <textarea name="text" rows="5" placeholder="АВО&#10;Ассоциация владельцев облигаций"></textarea>
+      <input type="file" name="file" accept=".txt,text/plain">
+      <label class="checkline"><input type="checkbox" name="replace" value="1"> заменить все мои слова</label>
+      <button type="submit" class="primary">Импортировать слова</button>
+    </form>
+    <p class="muted">Одна фраза на строку; <code>#</code> — комментарий, <code>!</code> — исключение, <code>re:</code> — регулярка. Можно прислать текст или файл .txt.</p>
+  </section>
+
+  <section class="card">
+    <h2>Источники ({{ sources | length }})</h2>
+    <table class="data compact">
+      <thead><tr><th>Источник</th><th>Тип</th><th>Параметры</th><th></th></tr></thead>
+      <tbody>
+        {% for source in sources %}
+        <tr>
+          <td>{{ source.title or source.id }}<div class="muted">{{ source.id }}</div></td>
+          <td><span class="badge">{{ source.type }}</span></td>
+          <td>
+            {% if source.type == 'rss' %}{{ source.url or '' }}
+            {% elif source.type in ['google_news', 'dzen'] %}{{ source.query or 'из слов' }}
+            {% elif source.type == 'telegram_web' %}@{{ source.username or '' }}
+            {% elif source.type == 'telegram' %}{{ source.chat_id or ('@' ~ source.username if source.username else '') }}
+            {% elif source.type == 'pulse' %}{{ source.username and ('@' ~ source.username) or source.query or '' }}
+            {% elif source.type == 'forum' %}{{ source.url or '' }}
+            {% endif %}
+          </td>
+          <td class="nowrap">
+            <form method="post" action="/settings/sources/delete" class="inline">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input type="hidden" name="source_id" value="{{ source.id }}">
+              <button type="submit" class="link-button danger">Удалить</button>
+            </form>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="4" class="empty">Источников пока нет.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    <h3>Добавить источник</h3>
+    <form method="post" action="/settings/sources/add" class="stack-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="text" name="argument" placeholder="URL RSS, t.me/канал или @канал" required>
+      <button type="submit" class="primary">Добавить</button>
+    </form>
+
+    <h3>Импорт источников (YAML)</h3>
+    <form method="post" action="/settings/sources/import" enctype="multipart/form-data" class="stack-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <textarea name="text" rows="6" placeholder="sources:&#10;  - id: example&#10;    type: rss&#10;    url: https://example.com/rss"></textarea>
+      <input type="file" name="file" accept=".yaml,.yml,.txt">
+      <label class="checkline"><input type="checkbox" name="replace" value="1"> заменить все мои источники</label>
+      <button type="submit" class="primary">Импортировать источники</button>
+    </form>
+    <p class="muted">Формат и примеры — в <code>config/sources.example.yaml</code>. Добавляются/обновляются по id.</p>
+  </section>
+</div>
+{% endblock %}

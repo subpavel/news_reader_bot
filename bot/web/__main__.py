@@ -47,13 +47,19 @@ def main(argv: list[str] | None = None) -> int:
     if not settings.web_enabled and not args.force:
         print("WEB_ENABLED=false — веб-кабинет выключен (запустите с --force, если нужно)", file=sys.stderr)
         return 2
-    if not settings.web_users:
+    if not settings.web_users and not settings.web_registration_enabled:
         print(
-            "WEB_USERS не задан. Сгенерируйте хеш: python -m bot.web --hash-password "
-            "и добавьте строку вида WEB_USERS=admin:pbkdf2_sha256$... в .env",
+            "WEB_USERS не задан, а регистрация выключена. Сгенерируйте хеш: "
+            "python -m bot.web --hash-password и добавьте строку вида "
+            "WEB_USERS=admin:pbkdf2_sha256$... в .env",
             file=sys.stderr,
         )
         return 2
+    if not settings.web_users:
+        print(
+            "WEB_USERS не задан — используется регистрация новых пользователей на /register",
+            file=sys.stderr,
+        )
 
     import logging
 

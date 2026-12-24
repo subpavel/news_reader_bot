@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import secrets
 from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -17,8 +18,10 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from ..bootstrap import backfill_search_text
-from ..config import AppSettings, load_settings
+from ..bootstrap import backfill_search_text, seed_user_defaults
+from ..config import AppSettings, ConfigError, decode_text, load_settings
+from ..handlers import parse_source_argument
+from ..importer import import_keywords, import_sources, parse_keyword_lines
 from ..report import (
     _headers as report_headers,
     _row_cells as report_row_cells,
@@ -32,6 +35,7 @@ from ..timeutil import get_timezone
 from .auth import (
     csrf_token,
     current_user,
+    hash_password,
     parse_web_users,
     verify_csrf,
     verify_password,
@@ -70,7 +74,7 @@ GROUP_LABELS = {
 
 def create_app(settings: AppSettings | None = None, *, storage: Storage | None = None) -> FastAPI:
     settings = settings or load_settings(require_token=False)
-    web_users = parse_web_users(settings.web_users)
+    env_users = parse_web_users(settings.web_users)
     own_storage = storage is None
     templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
@@ -89,23 +93,29 @@ def create_app(settings: AppSettings | None = None, *, storage: Storage | None =
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        if not web_users:
-            raise RuntimeError(
-                "WEB_USERS не задан. Сгенерируйте хеш пароля командой "
-                "`python -m bot.web --hash-password` и укажите WEB_USERS=логин:хеш в .env"
-            )
         st = storage
         if st is None:
             st = Storage(settings.database_file)
             await st.connect()
+        for login, password_hash in env_users.items():
+            user_id = await st.ensure_env_web_account(login, password_hash, role="admin")
+            if user_id is not None:
+                await seed_user_defaults(settings, st, user_id)
+        accounts = await st.web_account_count()
+        if accounts == 0 and not settings.web_registration_enabled:
+            raise RuntimeError(
+                "Нет веб-пользователей: задайте WEB_USERS в .env "
+                "или включите регистрацию (WEB_REGISTRATION_ENABLED=true)"
+            )
         try:
             await backfill_search_text(settings, st)
         except Exception:  # pragma: no cover - поиск не критичен для старта
             logger.exception("Не удалось дозаполнить search_text")
         app.state.storage = st
         logger.info(
-            "Веб-кабинет запущен: пользователей %d, БД %s",
-            len(web_users),
+            "Веб-кабинет запущен: пользователей %d (регистрация %s), БД %s",
+            accounts,
+            "включена" if settings.web_registration_enabled else "выключена",
             settings.database_file,
         )
         try:
@@ -200,7 +210,12 @@ def create_app(settings: AppSettings | None = None, *, storage: Storage | None =
         return templates.TemplateResponse(
             request,
             "login.html",
-            {"error": None, "next": next_url, "csrf": csrf_token(request)},
+            {
+                "error": None,
+                "next": next_url,
+                "csrf": csrf_token(request),
+                "registration_enabled": settings.web_registration_enabled,
+            },
         )
 
     @app.post("/login", response_class=HTMLResponse)
@@ -209,8 +224,12 @@ def create_app(settings: AppSettings | None = None, *, storage: Storage | None =
         username = str(form.get("username") or "").strip()
         password = str(form.get("password") or "")
         next_url = safe_next(str(form.get("next") or request.query_params.get("next") or "/"))
-        encoded = web_users.get(username)
-        if not encoded or not verify_password(password, encoded):
+        account = await request.app.state.storage.get_web_account(username)
+        if (
+            account is None
+            or not int(account.get("active") or 0)
+            or not verify_password(password, str(account.get("password_hash") or ""))
+        ):
             return templates.TemplateResponse(
                 request,
                 "login.html",
@@ -218,13 +237,241 @@ def create_app(settings: AppSettings | None = None, *, storage: Storage | None =
                     "error": "Неверный логин или пароль",
                     "next": next_url,
                     "csrf": csrf_token(request),
+                    "registration_enabled": settings.web_registration_enabled,
                 },
                 status_code=401,
             )
-        request.session["user"] = username
+        request.session["user"] = str(account["login"])
         request.session["csrf"] = secrets.token_urlsafe(24)
-        logger.info("Вход в веб-кабинет: %s", username)
+        logger.info("Вход в веб-кабинет: %s", account["login"])
         return RedirectResponse(next_url, status_code=303)
+
+    @app.get("/register", response_class=HTMLResponse)
+    async def register_form(request: Request):
+        if current_user(request):
+            return RedirectResponse("/", status_code=303)
+        if not settings.web_registration_enabled:
+            return templates.TemplateResponse(
+                request,
+                "login.html",
+                {
+                    "error": "Регистрация новых пользователей выключена администратором",
+                    "next": "/",
+                    "csrf": csrf_token(request),
+                    "registration_enabled": False,
+                },
+                status_code=403,
+            )
+        return templates.TemplateResponse(
+            request,
+            "register.html",
+            {"error": None, "csrf": csrf_token(request), "next": "/"},
+        )
+
+    @app.post("/register", response_class=HTMLResponse)
+    async def register_submit(request: Request):
+        if not settings.web_registration_enabled:
+            return HTMLResponse("Регистрация выключена", status_code=403)
+        form = await request.form()
+        if not verify_csrf(request, str(form.get("csrf") or "")):
+            return HTMLResponse("Ошибка CSRF-токена", status_code=400)
+        username = " ".join(str(form.get("username") or "").split()).strip()
+        password = str(form.get("password") or "")
+        password2 = str(form.get("password2") or "")
+        next_url = safe_next(str(form.get("next") or "/"))
+        error: str | None = None
+        if not re.fullmatch(r"[\w.@-]{3,64}", username, re.UNICODE):
+            error = "Логин: 3–64 символа, буквы/цифры/._@-"
+        elif len(password) < 8:
+            error = "Пароль должен быть не короче 8 символов"
+        elif password != password2:
+            error = "Пароли не совпадают"
+        if error is None:
+            storage = request.app.state.storage
+            password_hash = hash_password(password)
+            user_id = await storage.create_web_account(
+                username, password_hash, role="user", source="registration"
+            )
+            if user_id is None:
+                error = "Такой логин уже занят"
+            else:
+                await seed_user_defaults(settings, storage, user_id)
+                request.session["user"] = username
+                request.session["csrf"] = secrets.token_urlsafe(24)
+                logger.info("Зарегистрирован веб-пользователь %s (user_id=%s)", username, user_id)
+                return RedirectResponse(
+                    "/settings?" + urlencode({"msg": "Аккаунт создан. Проверьте слова и источники."}),
+                    status_code=303,
+                )
+        return templates.TemplateResponse(
+            request,
+            "register.html",
+            {
+                "error": error,
+                "csrf": csrf_token(request),
+                "next": next_url,
+                "username": username,
+            },
+            status_code=400,
+        )
+
+    @app.get("/settings", response_class=HTMLResponse)
+    async def settings_view(request: Request):
+        user = require(request)
+        if isinstance(user, RedirectResponse):
+            return user
+        storage = request.app.state.storage
+        account = await storage.get_web_account(user)
+        if account is None:
+            request.session.clear()
+            return RedirectResponse("/login", status_code=303)
+        user_id = int(account["user_id"])
+        keywords = [
+            row for row in await storage.list_keywords(user_id) if int(row.get("active") or 0)
+        ]
+        sources = await storage.user_sources(user_id)
+        context = base_context(request, user)
+        context.update(
+            {
+                "keywords": keywords,
+                "sources": sources,
+                "user_id": user_id,
+                "msg": request.query_params.get("msg") or "",
+                "err": request.query_params.get("err") or "",
+            }
+        )
+        return templates.TemplateResponse(request, "settings.html", context)
+
+    async def _settings_user(request: Request):
+        user = require(request)
+        if isinstance(user, RedirectResponse):
+            return user, None
+        account = await request.app.state.storage.get_web_account(user)
+        if account is None:
+            return RedirectResponse("/login", status_code=303), None
+        return user, int(account["user_id"])
+
+    def _settings_redirect(msg: str | None = None, err: str | None = None) -> RedirectResponse:
+        params = {}
+        if msg:
+            params["msg"] = msg
+        if err:
+            params["err"] = err
+        target = "/settings"
+        if params:
+            target += "?" + urlencode(params)
+        return RedirectResponse(target, status_code=303)
+
+    async def _form_import_text(form, text_field: str = "text") -> str:
+        upload = form.get("file")
+        if upload is not None and getattr(upload, "filename", ""):
+            data = await upload.read()
+            if len(data) > 512 * 1024:
+                raise ValueError("Файл слишком большой: максимум 512 КБ")
+            return decode_text(data)
+        return str(form.get(text_field) or "")
+
+    @app.post("/settings/keywords/add", response_class=HTMLResponse)
+    async def settings_add_keyword(request: Request):
+        user, user_id = await _settings_user(request)
+        if isinstance(user, RedirectResponse):
+            return user
+        form = await request.form()
+        if not verify_csrf(request, str(form.get("csrf") or "")):
+            return HTMLResponse("Ошибка CSRF-токена", status_code=400)
+        phrase = " ".join(str(form.get("phrase") or "").split()).strip()
+        labels, _ = parse_keyword_lines(phrase)
+        if not labels:
+            return _settings_redirect(err="Пустая или некорректная фраза (до 200 символов)")
+        added = await request.app.state.storage.add_keyword(user_id, labels[0])
+        return _settings_redirect(
+            msg=("Добавлено" if added else "Такое слово уже есть") + f": {labels[0]}"
+        )
+
+    @app.post("/settings/keywords/delete", response_class=HTMLResponse)
+    async def settings_delete_keyword(request: Request):
+        user, user_id = await _settings_user(request)
+        if isinstance(user, RedirectResponse):
+            return user
+        form = await request.form()
+        if not verify_csrf(request, str(form.get("csrf") or "")):
+            return HTMLResponse("Ошибка CSRF-токена", status_code=400)
+        phrase = str(form.get("phrase") or "").strip()
+        removed = await request.app.state.storage.remove_keyword(user_id, phrase)
+        return _settings_redirect(
+            msg=f"Удалено: {phrase}" if removed else f"Не найдено: {phrase}"
+        )
+
+    @app.post("/settings/keywords/import", response_class=HTMLResponse)
+    async def settings_import_keywords(request: Request):
+        user, user_id = await _settings_user(request)
+        if isinstance(user, RedirectResponse):
+            return user
+        form = await request.form()
+        if not verify_csrf(request, str(form.get("csrf") or "")):
+            return HTMLResponse("Ошибка CSRF-токена", status_code=400)
+        try:
+            text = await _form_import_text(form)
+        except ValueError as exc:
+            return _settings_redirect(err=str(exc))
+        if not text.strip():
+            return _settings_redirect(err="Пришлите текст или .txt-файл со словами")
+        result = await import_keywords(
+            request.app.state.storage, user_id, text, replace=bool(form.get("replace"))
+        )
+        return _settings_redirect(msg="Импорт слов: " + result.keywords_summary())
+
+    @app.post("/settings/sources/add", response_class=HTMLResponse)
+    async def settings_add_source(request: Request):
+        user, user_id = await _settings_user(request)
+        if isinstance(user, RedirectResponse):
+            return user
+        form = await request.form()
+        if not verify_csrf(request, str(form.get("csrf") or "")):
+            return HTMLResponse("Ошибка CSRF-токена", status_code=400)
+        argument = str(form.get("argument") or "").strip()
+        try:
+            cfg = parse_source_argument(argument)
+        except Exception as exc:
+            return _settings_redirect(err=f"Не понял источник: {str(exc)[:200]}")
+        await request.app.state.storage.add_user_source(user_id, cfg)
+        return _settings_redirect(msg=f"Источник добавлен: {cfg.title or cfg.id} ({cfg.type})")
+
+    @app.post("/settings/sources/delete", response_class=HTMLResponse)
+    async def settings_delete_source(request: Request):
+        user, user_id = await _settings_user(request)
+        if isinstance(user, RedirectResponse):
+            return user
+        form = await request.form()
+        if not verify_csrf(request, str(form.get("csrf") or "")):
+            return HTMLResponse("Ошибка CSRF-токена", status_code=400)
+        source_id = str(form.get("source_id") or "").strip()
+        removed = await request.app.state.storage.remove_user_source(user_id, source_id)
+        return _settings_redirect(
+            msg=f"Источник удалён: {source_id}" if removed else f"Не найден: {source_id}"
+        )
+
+    @app.post("/settings/sources/import", response_class=HTMLResponse)
+    async def settings_import_sources(request: Request):
+        user, user_id = await _settings_user(request)
+        if isinstance(user, RedirectResponse):
+            return user
+        form = await request.form()
+        if not verify_csrf(request, str(form.get("csrf") or "")):
+            return HTMLResponse("Ошибка CSRF-токена", status_code=400)
+        try:
+            text = await _form_import_text(form)
+        except ValueError as exc:
+            return _settings_redirect(err=str(exc))
+        if not text.strip():
+            return _settings_redirect(err="Пришлите YAML-текст или файл")
+        try:
+            result = await import_sources(
+                request.app.state.storage, user_id, text, replace=bool(form.get("replace"))
+            )
+        except ConfigError as exc:
+            return _settings_redirect(err=f"Ошибка в описании источников: {str(exc)[:500]}")
+        return _settings_redirect(msg="Импорт источников: " + result.sources_summary())
 
     @app.post("/logout")
     async def logout(request: Request):

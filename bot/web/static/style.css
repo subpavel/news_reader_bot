@@ -94,6 +94,16 @@ tr.important { background: #fffaf0; }
 
 .alert { border-radius: 8px; padding: .6rem .8rem; margin-bottom: 1rem; }
 .alert.error { background: #fde8e7; color: var(--danger); }
+.alert.ok { background: #e3f5ea; color: var(--ok); }
+.login-link { margin-top: 1rem; font-size: .9rem; text-align: center; }
+.link-button.danger { color: var(--danger); border-color: #f1c4bf; }
+.stack-form { display: flex; flex-direction: column; gap: .5rem; margin: .5rem 0 .8rem; }
+.stack-form input[type="text"], .stack-form textarea {
+  width: 100%; padding: .5rem .6rem; border: 1px solid var(--line); border-radius: 7px;
+  font: inherit; color: var(--ink); background: #fff;
+}
+.stack-form textarea { resize: vertical; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .85rem; }
+.card h3 { font-size: .92rem; margin: 1.1rem 0 .3rem; color: #3d4a58; }
 
 .login-page { display: flex; min-height: 100vh; align-items: center; justify-content: center; background: #17212b; }
 .login-box { width: min(380px, 92vw); background: var(--panel); border-radius: 12px; padding: 1.6rem; box-shadow: 0 12px 40px rgba(0,0,0,.35); }

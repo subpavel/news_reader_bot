@@ -11,6 +11,22 @@ from .storage import Storage
 logger = logging.getLogger(__name__)
 
 
+async def seed_user_defaults(
+    settings: AppSettings, storage: Storage, user_id: int
+) -> bool:
+    """Выдаёт пользователю дефолтные слова/источники, если они ещё не выданы."""
+    user = await storage.get_user(user_id)
+    if user is None:
+        return False
+    if int(user.get("defaults_seeded") or 0) == 1:
+        return False
+    await storage.seed_keywords(user_id, read_keyword_lines(settings.keywords_path))
+    for cfg in settings.sources:
+        await storage.add_user_source(user_id, cfg)
+    await storage.mark_defaults_seeded(user_id)
+    return True
+
+
 async def backfill_search_text(settings: AppSettings, storage: Storage) -> int:
     """Заполняет posts.search_text для старых записей (нужен для поиска)."""
     lemmatizer = KeywordMatcher(

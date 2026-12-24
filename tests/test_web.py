@@ -254,11 +254,169 @@ async def test_readonly_blocks_manual_marks(workdir: Path, keywords_file: Path) 
 
 @pytest.mark.asyncio
 async def test_web_requires_configured_users(workdir: Path, keywords_file: Path) -> None:
-    settings = make_settings(keywords_file, workdir, web_users="")
+    settings = make_settings(
+        keywords_file,
+        workdir,
+        web_users="",
+        web_registration_enabled=False,
+    )
     app = create_app(settings)
-    with pytest.raises(RuntimeError, match="WEB_USERS"):
+    with pytest.raises(RuntimeError, match="Нет веб-пользователей"):
         with TestClient(app):
             pass
+
+
+@pytest.mark.asyncio
+async def test_registration_and_personal_settings(
+    workdir: Path, keywords_file: Path
+) -> None:
+    settings = make_settings(
+        keywords_file,
+        workdir,
+        web_users="",
+        web_registration_enabled=True,
+    )
+    storage = await seed_storage(settings)
+    try:
+        app = create_app(settings, storage=storage)
+        with TestClient(app) as client:
+            page = client.get("/register")
+            assert page.status_code == 200
+            csrf = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
+            weak = client.post(
+                "/register",
+                data={
+                    "csrf": csrf,
+                    "username": "newuser",
+                    "password": "short",
+                    "password2": "short",
+                },
+                follow_redirects=False,
+            )
+            assert weak.status_code == 400
+            created = client.post(
+                "/register",
+                data={
+                    "csrf": csrf,
+                    "username": "newuser",
+                    "password": "password123",
+                    "password2": "password123",
+                },
+                follow_redirects=True,
+            )
+            assert created.status_code == 200
+            assert "Мои настройки" in created.text
+            # после регистрации пользователь уже авторизован и имеет свои дефолты
+            account = await storage.get_web_account("newuser")
+            assert account is not None and int(account["user_id"]) < 0
+            user_id = int(account["user_id"])
+            keywords = await storage.keyword_labels(user_id)
+            assert keywords
+            assert await storage.user_source_count(user_id) == 1
+            # дубликат логина
+            duplicate_csrf = re.search(r'name="csrf" value="([^"]+)"', created.text).group(1)
+            duplicate = client.post(
+                "/register",
+                data={
+                    "csrf": duplicate_csrf,
+                    "username": "newuser",
+                    "password": "password123",
+                    "password2": "password123",
+                },
+                follow_redirects=False,
+            )
+            assert duplicate.status_code == 400
+            assert "занят" in duplicate.text
+
+            # добавляем/удаляем слово
+            add = client.post(
+                "/settings/keywords/add",
+                data={"csrf": duplicate_csrf, "phrase": "Уникальная фраза"},
+                follow_redirects=True,
+            )
+            assert add.status_code == 200
+            assert "Уникальная фраза" in await storage.keyword_labels(user_id)
+            add_page = add.text
+            delete_csrf = re.search(r'name="csrf" value="([^"]+)"', add_page).group(1)
+            removed = client.post(
+                "/settings/keywords/delete",
+                data={"csrf": delete_csrf, "phrase": "Уникальная фраза"},
+                follow_redirects=True,
+            )
+            assert removed.status_code == 200
+            assert "Уникальная фраза" not in await storage.keyword_labels(user_id)
+
+            # добавляем источник
+            source_add = client.post(
+                "/settings/sources/add",
+                data={"csrf": delete_csrf, "argument": "https://example.com/custom.xml"},
+                follow_redirects=True,
+            )
+            assert source_add.status_code == 200
+            assert any(
+                source.url == "https://example.com/custom.xml"
+                for source in await storage.user_sources(user_id)
+            )
+
+            # импорт YAML и слов
+            import_sources = client.post(
+                "/settings/sources/import",
+                data={
+                    "csrf": delete_csrf,
+                    "text": "sources:\n  - id: imported-src\n    type: rss\n    url: https://example.com/import.xml\n",
+                },
+                follow_redirects=True,
+            )
+            assert import_sources.status_code == 200
+            assert any(
+                source.id == "imported-src"
+                for source in await storage.user_sources(user_id)
+            )
+            import_keywords = client.post(
+                "/settings/keywords/import",
+                data={
+                    "csrf": delete_csrf,
+                    "text": "# комментарий\nАВО\nАссоциация владельцев облигаций\n",
+                },
+                follow_redirects=True,
+            )
+            assert import_keywords.status_code == 200
+            assert set(await storage.keyword_labels(user_id)) >= {
+                "АВО",
+                "Ассоциация владельцев облигаций",
+            }
+
+            # выход и вход новым пользователем
+            logout = client.post(
+                "/logout", data={"csrf": delete_csrf}, follow_redirects=False
+            )
+            assert logout.status_code == 303
+            login = client.post(
+                "/login",
+                data={"username": "newuser", "password": "password123", "next": "/settings"},
+                follow_redirects=True,
+            )
+            assert login.status_code == 200
+            assert "Мои настройки" in login.text
+    finally:
+        await storage.close()
+
+
+@pytest.mark.asyncio
+async def test_registration_can_be_disabled(workdir: Path, keywords_file: Path) -> None:
+    settings = make_settings(
+        keywords_file, workdir, web_registration_enabled=False
+    )
+    storage = await seed_storage(settings)
+    try:
+        app = create_app(settings, storage=storage)
+        with TestClient(app) as client:
+            response = client.get("/register", follow_redirects=False)
+            assert response.status_code == 403
+            login = client.get("/login")
+            assert "Регистрация новых пользователей выключена" in login.text
+    finally:
+        await storage.close()
 
 @pytest.mark.asyncio
 async def test_shadow_mode_hides_sentiment_from_tables(

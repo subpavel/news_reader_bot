@@ -273,6 +273,8 @@ class AppSettings(BaseModel):
     web_secret_key: str = ""
     web_users: str = ""
     web_readonly: bool = True
+    # Открытая регистрация новых веб-пользователей.
+    web_registration_enabled: bool = True
 
     # Тональность (опциональный слой, по умолчанию выключен).
     sentiment_enabled: bool = False
@@ -433,6 +435,8 @@ def _apply_env_overrides(raw: dict[str, Any]) -> dict[str, Any]:
         raw["web_users"] = env["WEB_USERS"]
     if env.get("WEB_READONLY") is not None:
         raw["web_readonly"] = _as_bool(env.get("WEB_READONLY"), True)
+    if env.get("WEB_REGISTRATION_ENABLED") is not None:
+        raw["web_registration_enabled"] = _as_bool(env.get("WEB_REGISTRATION_ENABLED"), True)
 
     if env.get("SENTIMENT_ENABLED") is not None:
         raw["sentiment_enabled"] = _as_bool(env.get("SENTIMENT_ENABLED"), False)
