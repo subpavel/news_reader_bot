@@ -134,7 +134,7 @@ def create_app(settings: AppSettings | None = None, *, storage: Storage | None =
                 await st.close()
 
     app = FastAPI(
-        title="Мониторинг упоминаний АВО",
+        title="Мониторинг упоминаний в СМИ",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,

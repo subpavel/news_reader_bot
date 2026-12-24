@@ -1,19 +1,22 @@
-# Мониторинг упоминаний АВО — сборщик, веб-кабинет и Telegram-бот
+# Мониторинг упоминаний в СМИ
 
-Система следит за упоминаниями организации **АВО** (Ассоциация владельцев
-облигаций) в СМИ, Telegram, веб-форумах и Пульсе Т-Инвестиций. Настраиваемые
-ключевые слова с русской морфологией, личные настройки пользователей, журнал
-упоминаний с авторами и экспортом, веб-кабинет с фильтрами и агрегатами,
-опциональный Telegram-бот и опциональная тональность.
+Система следит за упоминаниями в СМИ, Telegram, веб-форумах и Пульсе
+Т-Инвестиций. По умолчанию настроена на организацию **АВО** (Ассоциация
+владельцев облигаций); цель, ключевые слова, источники и тональность можно
+изменить. Настраиваемые ключевые слова с русской морфологией, личные настройки
+пользователей, журнал упоминаний с авторами и экспортом, веб-кабинет с
+фильтрами и агрегатами, опциональный Telegram-бот и опциональная тональность.
 
-> Monitoring system for "АВО" mentions: collector (RSS, Google News, Dzen,
+> Media mention monitoring system: collector (RSS, Google News, Dzen,
 > Telegram, forums, T-Invst Pulse), SQLite + JSONL/CSV mention log, FastAPI web
-> cabinet, optional Telegram bot and optional sentiment layer. Python 3.12+,
+> cabinet, optional Telegram bot and optional sentiment layer. By default
+> configured for "АВО" (Association of Bondholders). Python 3.12+,
 > Docker-ready.
 
 ## Содержание
 
 - [Возможности](#возможности)
+- [Настройки по умолчанию](#настройки-по-умолчанию)
 - [Как это работает](#как-это-работает)
 - [Быстрый старт](#быстрый-старт)
 - [Режимы запуска](#режимы-запуска)
@@ -60,6 +63,77 @@
   предохранитель по ошибкам; ручная метка приоритетнее модели.
 - **Docker:** отдельные сервисы `collector`, `web` и опциональный `bot`
   (профиль `telegram`), healthcheck, тома `config`/`data`.
+
+## Настройки по умолчанию
+
+Приложение называется **«Мониторинг упоминаний в СМИ»**. Заводская цель —
+организация **АВО** (Ассоциация владельцев облигаций); это значение по
+умолчанию, а не жёсткое ограничение. Значения ниже взяты из
+`config/config.yaml`, `config/keywords.txt` и `.env.example`. Локальный `.env`
+в git не входит и может переопределять их (например, включать FinRuBERT).
+
+### Цель, слова и источники
+
+- **Цель:** АВО — Ассоциация владельцев облигаций.
+- **Ключевые слова:** `АВО` (регистрозависимая аббревиатура) и
+  `Ассоциация владельцев облигаций`.
+- **Морфология:** включена (`morphology: true`), аббревиатуры капсом ищутся с
+  учётом регистра, минимальная длина токена — 2.
+- **Источники (12):**
+  - Дзен (`dzen`) — запрос `"АВО"`, окно 30 дней;
+  - Google News (`google-news`) — запрос `"АВО" when:7d`;
+  - Telegram-чат Good Bonds (`tg-goodbonds-chat`) — `@GoodBonds`;
+  - RSS: Интерфакс, РБК, Ведомости, Коммерсантъ, Frank Media, Банк России,
+    Smart-Lab;
+  - Пульс Т-Инвестиций: профиль `bondholders.official` и лента `#АВО`.
+- **Файлы:** `config/config.yaml`, `config/keywords.txt`,
+  `config/sources.example.yaml`.
+
+### Сбор и хранение
+
+- Интервал опроса по умолчанию — **300 секунд** (если у источника не задан
+  свой `interval_sec`).
+- Первый опрос источника — `initial_backfill_hours: 24` (разово свежий архив
+  при первом запуске); материалы старше `max_item_age_hours: 6` не
+  уведомляются.
+- `max_notifications_per_poll: 15`, `dedupe_by_title: true`,
+  `dedupe_ttl_days: 120`.
+- База: `data/bot.sqlite3` (SQLite); файл-лог: `data/mentions.jsonl` и
+  `data/mentions.csv`.
+- Часовой пояс: `Europe/Moscow`; в БД время хранится в UTC.
+- Уровень логирования: `INFO`.
+
+### Веб-кабинет, Telegram и Docker
+
+- Веб-кабинет включён: `WEB_HOST=0.0.0.0`, `WEB_PORT=8080`;
+  самостоятельная регистрация `WEB_REGISTRATION_ENABLED=true`; режим только
+  чтения `WEB_READONLY=true`.
+- Telegram-бот включён (`ENABLE_TELEGRAM=true`); токен `TG_BOT_TOKEN` и
+  `WEB_USERS` задаются в `.env`, `ALLOWED_USER_IDS` по умолчанию пуст
+  (бот открыт всем с предупреждением в логе), прокси пуст.
+- Docker-образ по умолчанию собирается с ML-зависимостями:
+  `INSTALL_ML=true`; локальная FinRuBERT лежит в `models/finrubert`
+  (Git LFS) и копируется в образ. Сервисы: `collector`, `web`,
+  `bot` (профиль `telegram`); тома: `./config` и `./data`.
+
+### Тональность
+
+Заводские значения (`.env.example`) — слой выключен:
+
+- `SENTIMENT_ENABLED=false`, `SENTIMENT_MODE=shadow`;
+- `SENTIMENT_PROVIDER=jev`, `SENTIMENT_FALLBACK_CHAIN=jev,llm,rule,manual`;
+- пороги: `SENTIMENT_MIN_RELEVANCE=0.6`, `SENTIMENT_NEG_THRESHOLD=0.7`,
+  `SENTIMENT_POS_THRESHOLD=0.7`, `SENTIMENT_REVIEW_ZONE=0.6` (ниже — `neutral`
+  без пометки «на проверке»);
+- `SENTIMENT_BREAKER_FAILS=5`, `SENTIMENT_BREAKER_PAUSE_SEC=600`,
+  `SENTIMENT_MAX_CHARS=1200`, `SENTIMENT_PROMPT_VERSION=v1`;
+- локальная FinRuBERT: `HF_MODEL=models/finrubert`, `HF_DEVICE=cpu`,
+  `HF_MAX_LENGTH=512`, `HF_TIMEOUT_SEC=60`; `HF_CACHE_DIR`, `HF_TOKEN`,
+  `HF_LOCAL_FILES_ONLY` не используются, скачивание из Hugging Face
+  отключено.
+
+Каждый веб-пользователь может переопределить включение, режим, провайдера,
+пороги и параметры моделей лично в `/settings`.
 
 ## Как это работает
 

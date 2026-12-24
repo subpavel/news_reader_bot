@@ -658,7 +658,7 @@ def build_router(ctx: BotContext) -> Router:
             await ctx.storage.set_bot_started(user_id)
         stats = await ctx.storage.stats(user_id)
         text = (
-            "👋 <b>Мониторинг упоминаний АВО</b>\n\n"
+            "👋 <b>Мониторинг упоминаний в СМИ</b>\n\n"
             "Все настройки личные: у каждого пользователя свои ключевые слова и "
             "источники. Уведомления приходят только вам.\n\n"
             f"Сейчас у вас: слов — {stats['keywords']}, источников — {stats['sources']}.\n\n"
