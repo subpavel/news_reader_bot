@@ -133,7 +133,9 @@ async def test_journal_filters_summary_export_and_manual_marks(
             assert "Кямран Кичемайкин" in body
             # дубль поста у двух пользователей в журнале один раз
             assert "Найдено: 2." in body
-            assert "Источник метки" in body
+            assert "Источник метки" not in body
+            assert 'name="processed"' not in body
+            assert 'name="important"' not in body
             assert body.count("АВО предложила защитить права облигационеров") == 1
 
             filtered = client.get("/", params={"source": "frankmedia"})

@@ -30,7 +30,7 @@
         <th>Автор</th>
         <th>Заголовок / фрагмент</th>
         <th>Слова</th>
-        {% if sentiment_active %}<th>Тональность</th><th>Источник метки</th>{% else %}<th>Отметки</th>{% endif %}
+        {% if sentiment_active %}<th>Тональность</th>{% else %}<th>Отметки</th>{% endif %}
       </tr>
     </thead>
     <tbody>
@@ -58,7 +58,6 @@
           {% if row.processed %}<br><span class="badge ok">обработано</span>{% endif %}
           {% if row.important %}<br><span class="badge important-badge">важное</span>{% endif %}
         </td>
-        <td class="nowrap">{{ row.sentiment_source or "—" }}</td>
         {% else %}
         <td class="nowrap">
           {% if row.processed %}<span class="badge ok">обработано</span>{% endif %}

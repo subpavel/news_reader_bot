@@ -50,20 +50,6 @@
     <label>Поиск по тексту
       <input type="search" name="q" value="{{ filters.q }}" placeholder="слова запроса">
     </label>
-    <label>Отмечено
-      <select name="processed">
-        <option value="">Все</option>
-        <option value="1" {% if filters.processed == '1' %}selected{% endif %}>обработано</option>
-        <option value="0" {% if filters.processed == '0' %}selected{% endif %}>не обработано</option>
-      </select>
-    </label>
-    <label>Важное
-      <select name="important">
-        <option value="">Все</option>
-        <option value="1" {% if filters.important == '1' %}selected{% endif %}>важное</option>
-        <option value="0" {% if filters.important == '0' %}selected{% endif %}>не важное</option>
-      </select>
-    </label>
     <label>Сортировка
       <select name="sort">
         {% for value, label in sort_options.items() %}
