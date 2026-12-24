@@ -1,4 +1,4 @@
-﻿from datetime import datetime, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 from bot.config import AppSettings
@@ -60,6 +60,18 @@ def test_results_show_matched_keywords() -> None:
     )[0]
     assert "🎯 дефолт" in text
     assert "Найдено: 1" in text
+
+
+def test_format_shows_author() -> None:
+    notifier = make_notifier()
+    text = notifier.format_item(make_item(author="Кямран Кичемайкин"))
+    assert "Автор: Кямран Кичемайкин" in text
+    without = notifier.format_item(make_item(author=""))
+    assert "Автор:" not in without
+    results = notifier.format_results(
+        [make_item(author="Кямран Кичемайкин")], header="<b>Поиск</b>"
+    )[0]
+    assert "Frank Media · Кямран Кичемайкин ·" in results
 
 
 def test_format_without_url_and_title() -> None:

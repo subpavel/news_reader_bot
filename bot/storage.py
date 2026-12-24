@@ -45,7 +45,8 @@ CREATE TABLE IF NOT EXISTS users (
     last_seen_at    TEXT NOT NULL,
     events_count    INTEGER NOT NULL DEFAULT 0,
     paused          INTEGER NOT NULL DEFAULT 0,
-    defaults_seeded INTEGER NOT NULL DEFAULT 0
+    defaults_seeded INTEGER NOT NULL DEFAULT 0,
+    bot_started     INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -93,6 +94,7 @@ CREATE TABLE IF NOT EXISTS posts (
     uid          TEXT NOT NULL,
     title        TEXT,
     text         TEXT,
+    author       TEXT NOT NULL DEFAULT '',
     search_text  TEXT NOT NULL DEFAULT '',
     url          TEXT,
     published_at TEXT,
@@ -101,6 +103,22 @@ CREATE TABLE IF NOT EXISTS posts (
     is_match     INTEGER NOT NULL DEFAULT 0,
     notified     INTEGER NOT NULL DEFAULT 0,
     notified_at  TEXT,
+    sentiment                 TEXT,
+    sentiment_p_positive      REAL,
+    sentiment_p_neutral       REAL,
+    sentiment_p_negative      REAL,
+    sentiment_confidence      REAL,
+    sentiment_relevant_p      REAL,
+    sentiment_source          TEXT,
+    sentiment_provider        TEXT,
+    sentiment_model           TEXT,
+    sentiment_prompt_version  TEXT,
+    sentiment_raw             TEXT,
+    sentiment_cost_rub        REAL,
+    sentiment_at              TEXT,
+    sentiment_needs_review    INTEGER NOT NULL DEFAULT 0,
+    processed    INTEGER NOT NULL DEFAULT 0,
+    important    INTEGER NOT NULL DEFAULT 0,
     UNIQUE (user_id, source_id, uid)
 );
 """
@@ -134,6 +152,9 @@ INDEXES = """
 CREATE INDEX IF NOT EXISTS idx_posts_user_published ON posts (user_id, published_at);
 CREATE INDEX IF NOT EXISTS idx_posts_user_match ON posts (user_id, is_match, published_at);
 CREATE INDEX IF NOT EXISTS idx_posts_user_source ON posts (user_id, source_id);
+CREATE INDEX IF NOT EXISTS idx_posts_user_author ON posts (user_id, author);
+CREATE INDEX IF NOT EXISTS idx_posts_user_sentiment ON posts (user_id, sentiment);
+CREATE INDEX IF NOT EXISTS idx_posts_pending ON posts (is_match, notified, found_at);
 CREATE INDEX IF NOT EXISTS idx_user_keywords_user ON user_keywords (user_id, active);
 CREATE INDEX IF NOT EXISTS idx_user_sources_user ON user_sources (user_id);
 """
@@ -172,6 +193,7 @@ class Storage:
         self.path = Path(path)
         self._db: aiosqlite.Connection | None = None
         self._lock = asyncio.Lock()
+        self._mark_existing_started = False
 
     # --- жизненный цикл ----------------------------------------------
 
@@ -216,6 +238,12 @@ class Storage:
         """Переносит данные из старой глобальной схемы в пользовательскую."""
         await self._ensure_column("users", "paused", "INTEGER NOT NULL DEFAULT 0")
         await self._ensure_column("users", "defaults_seeded", "INTEGER NOT NULL DEFAULT 0")
+        if "bot_started" not in await self._columns("users"):
+            await self._ensure_column("users", "bot_started", "INTEGER NOT NULL DEFAULT 0")
+            # Старые пользователи уже общались с ботом — считаем, что чат открыт.
+            await self.db.execute("UPDATE users SET bot_started = 1")
+            await self.db.commit()
+            self._mark_existing_started = True
 
         # Старые подписки на чаты → пользователи (только личные чаты).
         if await self._table_exists("subscriptions"):
@@ -265,6 +293,30 @@ class Storage:
             await self._rebuild_posts()
         if "user_id" not in await self._columns("seen_titles"):
             await self._rebuild_seen_titles()
+
+        # Аддитивные колонки ТЗ: автор, тональность, ручные отметки.
+        for column, definition in (
+            ("author", "TEXT NOT NULL DEFAULT ''"),
+            ("sentiment", "TEXT"),
+            ("sentiment_p_positive", "REAL"),
+            ("sentiment_p_neutral", "REAL"),
+            ("sentiment_p_negative", "REAL"),
+            ("sentiment_confidence", "REAL"),
+            ("sentiment_relevant_p", "REAL"),
+            ("sentiment_source", "TEXT"),
+            ("sentiment_provider", "TEXT"),
+            ("sentiment_model", "TEXT"),
+            ("sentiment_prompt_version", "TEXT"),
+            ("sentiment_raw", "TEXT"),
+            ("sentiment_cost_rub", "REAL"),
+            ("sentiment_at", "TEXT"),
+            ("sentiment_needs_review", "INTEGER NOT NULL DEFAULT 0"),
+            ("processed", "INTEGER NOT NULL DEFAULT 0"),
+            ("important", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            await self._ensure_column("posts", column, definition)
+        if self._mark_existing_started:
+            await self.db.execute("UPDATE users SET bot_started = 1")
         await self.db.commit()
 
     async def _user_ids_or_zero(self) -> list[int]:
@@ -383,6 +435,22 @@ class Storage:
                 "UPDATE users SET defaults_seeded = 1 WHERE user_id = ?", (user_id,)
             )
             await self.db.commit()
+
+    async def set_bot_started(self, user_id: int) -> None:
+        """Пользователь открыл личный чат с ботом — ему можно писать первым."""
+        async with self._lock:
+            await self.db.execute(
+                "UPDATE users SET bot_started = 1, paused = 0 WHERE user_id = ?",
+                (user_id,),
+            )
+            await self.db.commit()
+
+    async def is_bot_started(self, user_id: int) -> bool:
+        cursor = await self.db.execute(
+            "SELECT bot_started FROM users WHERE user_id = ?", (user_id,)
+        )
+        row = await cursor.fetchone()
+        return bool(row and int(row["bot_started"]))
 
     # --- ключевые слова пользователя ----------------------------------
 
@@ -584,12 +652,22 @@ class Storage:
             "uid": row["uid"],
             "title": row["title"] or "",
             "text": row["text"] or "",
+            "author": row["author"] or "",
             "url": row["url"],
             "published_at": row["published_at"],
             "found_at": row["found_at"],
             "matched": matched,
             "is_match": bool(row["is_match"]),
             "notified": bool(row["notified"]),
+            "sentiment": row["sentiment"],
+            "sentiment_p_positive": row["sentiment_p_positive"],
+            "sentiment_p_neutral": row["sentiment_p_neutral"],
+            "sentiment_p_negative": row["sentiment_p_negative"],
+            "sentiment_confidence": row["sentiment_confidence"],
+            "sentiment_source": row["sentiment_source"],
+            "sentiment_needs_review": bool(row["sentiment_needs_review"]),
+            "processed": bool(row["processed"]),
+            "important": bool(row["important"]),
         }
 
     async def post_exists(self, user_id: int, source_id: str, uid: str) -> bool:
@@ -613,9 +691,9 @@ class Storage:
                 """
                 INSERT OR IGNORE INTO posts
                     (user_id, source_id, source_title, source_kind, uid, title, text,
-                     search_text, url, published_at, found_at, matched,
+                     author, search_text, url, published_at, found_at, matched,
                      is_match, notified, notified_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)
                 """,
                 (
                     user_id,
@@ -625,6 +703,7 @@ class Storage:
                     item.uid,
                     item.title[:1000],
                     item.text[:20000],
+                    item.author[:300],
                     search_text[:60000],
                     item.url,
                     iso(item.published_at),
@@ -634,7 +713,7 @@ class Storage:
                 ),
             )
             await self.db.commit()
-            if cursor.lastrowid:
+            if cursor.rowcount > 0 and cursor.lastrowid:
                 return int(cursor.lastrowid)
             cursor = await self.db.execute(
                 "SELECT id FROM posts WHERE user_id = ? AND source_id = ? AND uid = ?",
@@ -651,6 +730,67 @@ class Storage:
                 (iso(utcnow()), user_id, source_id, uid),
             )
             await self.db.commit()
+
+    async def pending_notifications(
+        self, limit: int = 20, user_id: int | None = None
+    ) -> list[dict[str, Any]]:
+        """Неотправленные совпадения пользователей, которым уже можно писать."""
+        query = """
+            SELECT p.* FROM posts p
+            JOIN users u ON u.user_id = p.user_id
+            WHERE p.is_match = 1 AND p.notified = 0
+              AND u.bot_started = 1 AND u.paused = 0
+        """
+        params: list[Any] = []
+        if user_id is not None:
+            query += " AND p.user_id = ?"
+            params.append(user_id)
+        query += " ORDER BY COALESCE(p.published_at, p.found_at) DESC LIMIT ?"
+        params.append(int(limit))
+        cursor = await self.db.execute(query, params)
+        return [self._post_dict(row) for row in await cursor.fetchall()]
+
+    async def matches_for_report(
+        self,
+        since: datetime,
+        *,
+        user_id: int | None = None,
+        include_non_matches: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Материалы для отчёта и веб-журнала.
+
+        Без user_id — общий журнал организации: посты разных пользователей
+        с одинаковым (source_id, uid) схлопываются в одну запись.
+        """
+        since_iso = iso(since)
+        match_filter = "" if include_non_matches else "AND p.is_match = 1"
+        params: list[Any] = [since_iso, since_iso]
+        if user_id is not None:
+            query = f"""
+                SELECT p.* FROM posts p
+                WHERE COALESCE(p.published_at, p.found_at) >= ?
+                  {match_filter}
+                  AND p.user_id = ?
+                ORDER BY COALESCE(p.published_at, p.found_at) DESC
+            """
+            params = [since_iso, int(user_id)]
+        else:
+            query = f"""
+                SELECT p.* FROM posts p
+                WHERE COALESCE(p.published_at, p.found_at) >= ?
+                  {match_filter}
+                  AND NOT EXISTS (
+                      SELECT 1 FROM posts p2
+                      WHERE p2.source_id = p.source_id
+                        AND p2.uid = p.uid
+                        AND p2.is_match = 1
+                        AND p2.id < p.id
+                  )
+                ORDER BY COALESCE(p.published_at, p.found_at) DESC
+            """
+            params = [since_iso]
+        cursor = await self.db.execute(query, params)
+        return [self._post_dict(row) for row in await cursor.fetchall()]
 
     async def post_count(self, user_id: int) -> int:
         cursor = await self.db.execute(

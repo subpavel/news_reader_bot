@@ -48,6 +48,7 @@ class TelegramSource(BaseSource):
         text: str,
         date: datetime | None,
         username: str | None = None,
+        author: str = "",
     ) -> NewsItem:
         link = None
         if username:
@@ -63,6 +64,7 @@ class TelegramSource(BaseSource):
             uid=f"{chat_id}:{message_id}",
             title="",
             text=text[:8000],
+            author=(author or chat_title)[:300],
             url=link,
             published_at=date,
         )

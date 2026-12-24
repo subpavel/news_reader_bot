@@ -1,4 +1,4 @@
-﻿from datetime import timezone
+from datetime import timezone
 from pathlib import Path
 
 import feedparser
@@ -24,6 +24,7 @@ RSS_XML = """<?xml version="1.0" encoding="UTF-8"?>
   <link>https://example.com/news/1</link>
   <description>&lt;p&gt;технический дефолт собрала экспертов.&lt;/p&gt;</description>
   <pubDate>Sat, 12 Dec 2026 10:00:00 +0300</pubDate>
+  <author>Иван Петров</author>
   <guid>https://example.com/news/1</guid>
 </item>
 </channel></rss>
@@ -45,6 +46,26 @@ def test_rss_item_parsing(workdir: Path) -> None:
     assert item.published_at is not None
     assert item.published_at.tzinfo is timezone.utc
     assert "дефолт провела круглый стол" in item.title
+    assert item.author == "Иван Петров"
+
+
+def test_rss_author_url_becomes_readable(workdir: Path) -> None:
+    settings = make_settings(workdir / "kw.txt")
+    source = RssSource(
+        SourceConfig(id="rss", type="rss", title="Лента", url="https://example.com/rss"),
+        settings,
+    )
+    feed = feedparser.parse(
+        """<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel><item>
+          <title>АВО</title>
+          <link>https://example.com/1</link>
+          <dc:creator>https://smart-lab.ru/my/author/ivan-petrov/</dc:creator>
+        </item></channel></rss>"""
+    )
+    item = source._to_item(feed.entries[0])
+    assert item is not None
+    assert item.author == "ivan-petrov"
 
 
 def test_google_news_query_from_keywords(workdir: Path) -> None:
@@ -89,6 +110,7 @@ def test_google_news_title_suffix_stripped(workdir: Path) -> None:
     assert item is not None
     assert item.title == "дефолт выступила против аудита"
     assert item.source_title == "Google News: Frank Media"
+    assert item.author == ""
 
 
 POST_HTML = """
@@ -115,6 +137,7 @@ def test_telegram_web_post_parsing(workdir: Path) -> None:
     assert item.url == "https://t.me/example_channel/5598"
     assert "дефолт провела встречу" in item.text
     assert item.published_at is not None
+    assert item.author == "Канал"
 
 
 def test_telegram_web_skips_textless_posts(workdir: Path) -> None:

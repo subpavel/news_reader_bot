@@ -43,6 +43,40 @@ def _entry_text(entry: Any) -> str:
     return html_to_text(entry.get("summary", "") or entry.get("description", ""))
 
 
+def _clean_author(value: Any) -> str:
+    if not value:
+        return ""
+    if isinstance(value, dict):
+        value = value.get("name") or value.get("title") or value.get("email") or ""
+    raw = str(value).strip()
+    if raw.startswith(("http://", "https://")):
+        parsed = urllib.parse.urlparse(raw)
+        last = parsed.path.strip("/").split("/")[-1] if parsed.path.strip("/") else ""
+        return (urllib.parse.unquote(last) or parsed.netloc)[:300]
+    text = html_to_text(raw).strip()
+    if not text:
+        return ""
+    return text[:300]
+
+
+def _entry_author(entry: Any) -> str:
+    candidates: list[Any] = [
+        entry.get("author"),
+        entry.get("dc_creator"),
+        entry.get("creator"),
+    ]
+    authors = entry.get("authors")
+    if isinstance(authors, list):
+        for author in authors:
+            if isinstance(author, dict):
+                candidates.append(author.get("name"))
+    for candidate in candidates:
+        cleaned = _clean_author(candidate)
+        if cleaned:
+            return cleaned
+    return ""
+
+
 class RssSource(BaseSource):
     """Обычная RSS/Atom-лента: подходит для СМИ и пресс-релизов."""
 
@@ -93,6 +127,7 @@ class RssSource(BaseSource):
             uid=uid,
             title=title[:1000],
             text=text[:8000],
+            author=_entry_author(entry),
             url=link,
             published_at=published,
         )
@@ -169,6 +204,8 @@ class GoogleNewsSource(RssSource):
             return None
         if title:
             item.title = title[:1000]
+        # В индексе Google News автора публикации нет — только издание.
+        item.author = ""
         if source_name:
             item.source_title = f"{self.title}: {source_name}"
         return item

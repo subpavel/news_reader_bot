@@ -17,6 +17,7 @@ from aiogram.types import BotCommand
 from .config import AppSettings
 from .handlers import BotContext, UserTracker, build_router
 from .keywords import KeywordMatcher, read_keyword_lines
+from .mentions_log import MentionsLog
 from .monitor import Monitor
 from .notifier import Notifier
 from .sources import TelegramSource
@@ -28,6 +29,7 @@ BOT_COMMANDS = [
     BotCommand(command="start", description="Начать и получить настройки по умолчанию"),
     BotCommand(command="settings", description="Мои настройки: слова и источники"),
     BotCommand(command="digest", description="Упоминания за сутки"),
+    BotCommand(command="export", description="CSV моих упоминаний"),
     BotCommand(command="search", description="Поиск по моим постам"),
     BotCommand(command="mentions", description="Последние упоминания"),
     BotCommand(command="keywords", description="Мои ключевые слова"),
@@ -116,7 +118,8 @@ async def run(settings: AppSettings) -> None:
 
     bot = build_bot(settings)
     notifier = Notifier(bot, storage, settings)
-    monitor = Monitor(settings, storage, notifier)
+    mentions_log = MentionsLog(settings.mentions_log_file, settings.mentions_csv_file)
+    monitor = Monitor(settings, storage, notifier, mentions_log=mentions_log)
 
     # Тем, кто уже в базе, выдаём дефолтные слова и источники (если ещё не выданы).
     await monitor.seed_all_defaults()
@@ -143,7 +146,7 @@ async def run(settings: AppSettings) -> None:
 
     dispatcher = Dispatcher(storage=MemoryStorage())
     router = build_router(ctx)
-    tracker = UserTracker(storage, monitor)
+    tracker = UserTracker(storage, monitor, settings.allowed_user_ids)
     router.message.outer_middleware(tracker)
     router.callback_query.outer_middleware(tracker)
     dispatcher.include_router(router)
@@ -151,6 +154,11 @@ async def run(settings: AppSettings) -> None:
 
     async def on_startup() -> None:
         nonlocal cleanup_task
+        if not settings.allowed_user_ids:
+            logger.warning(
+                "ALLOWED_USER_IDS не задан — бот открыт любому пользователю Telegram. "
+                "Ограничьте доступ в .env, чтобы принимались только нужные user_id."
+            )
         me = await bot.get_me()
         logger.info("Бот @%s запущен", me.username)
         await bot.set_my_commands(BOT_COMMANDS)

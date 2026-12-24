@@ -27,6 +27,9 @@ logger = logging.getLogger(__name__)
 TOKEN_RE = re.compile(r"[0-9A-Za-zА-Яа-яЁё]+")
 COMMENT_PREFIX = "#"
 REGEX_PREFIX = "re:"
+# Ограничения сложности regex, чтобы шаблон не мог надолго занять поток.
+MAX_REGEX_LENGTH = 500
+MAX_REGEX_COUNT = 50
 EXCLUDE_PREFIX = "!"
 
 
@@ -144,6 +147,7 @@ class KeywordMatcher:
         """Полностью заменяет набор слов (вызывается после изменений в БД)."""
         patterns: list[_Pattern] = []
         exclusions: list[_Pattern] = []
+        regex_count = 0
         for raw in entries:
             line = " ".join(str(raw).split()).strip()
             if not line or line.startswith(COMMENT_PREFIX):
@@ -153,8 +157,18 @@ class KeywordMatcher:
             if not body:
                 continue
             pattern = self._build_pattern(body)
-            if pattern is not None:
-                (exclusions if is_exclusion else patterns).append(pattern)
+            if pattern is None:
+                continue
+            if pattern.is_regex:
+                if regex_count >= MAX_REGEX_COUNT:
+                    logger.warning(
+                        "Слишком много регулярных выражений (максимум %d) — %r пропущено",
+                        MAX_REGEX_COUNT,
+                        body,
+                    )
+                    continue
+                regex_count += 1
+            (exclusions if is_exclusion else patterns).append(pattern)
         self._patterns = patterns
         self._exclusions = exclusions
         logger.info(
@@ -167,6 +181,13 @@ class KeywordMatcher:
         if body.lower().startswith(REGEX_PREFIX):
             source = body[len(REGEX_PREFIX):].strip()
             if not source:
+                return None
+            if len(source) > MAX_REGEX_LENGTH:
+                logger.warning(
+                    "Регулярное выражение длиннее %d символов пропущено: %r…",
+                    MAX_REGEX_LENGTH,
+                    source[:60],
+                )
                 return None
             try:
                 return _Pattern(label=body, regex=re.compile(source, re.IGNORECASE))

@@ -206,6 +206,41 @@ async def test_record_poll_and_state(workdir: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_author_bot_started_and_pending_queue(workdir: Path) -> None:
+    storage = Storage(workdir / "db.sqlite3")
+    await storage.connect()
+    try:
+        await storage.touch_user(1)
+        item = _item("src", "1", "АВО провела встречу")
+        item.author = "Иван Петров"
+        first_id = await storage.save_post(1, item, ["АВО"])
+        second_id = await storage.save_post(1, item, ["АВО"])
+        assert first_id == second_id > 0
+
+        rows = await storage.recent_posts(1, limit=1)
+        assert rows[0]["author"] == "Иван Петров"
+        assert await storage.is_bot_started(1) is False
+        assert await storage.pending_notifications(user_id=1) == []
+
+        await storage.set_bot_started(1)
+        assert await storage.is_bot_started(1) is True
+        pending = await storage.pending_notifications(user_id=1)
+        assert [row["uid"] for row in pending] == ["1"]
+
+        await storage.set_user_paused(1, True)
+        assert await storage.pending_notifications(user_id=1) == []
+
+        await storage.set_bot_started(1)  # снимает паузу и помечает чат открытым
+        assert await storage.is_user_paused(1) is False
+        assert len(await storage.pending_notifications(user_id=1)) == 1
+
+        await storage.mark_notified(1, "src", "1")
+        assert await storage.pending_notifications(user_id=1) == []
+    finally:
+        await storage.close()
+
+
+@pytest.mark.asyncio
 async def test_cleanup_keeps_matches(workdir: Path) -> None:
     storage = Storage(workdir / "db.sqlite3")
     await storage.connect()
@@ -309,8 +344,12 @@ async def test_migration_from_global_schema(workdir: Path) -> None:
         assert await storage.post_exists(111, "src", "2")
         assert await storage.match_count(111) == 1
         assert await storage.is_title_seen(111, "hash1")
+        assert await storage.is_bot_started(111) is True
         rows = await storage.recent_posts(111, limit=10, matches_only=True)
         assert rows[0]["title"] == "дефолт: старое"
+        assert rows[0]["author"] == ""
+        cursor = await storage.db.execute("SELECT author FROM posts WHERE user_id = 111 LIMIT 1")
+        assert (await cursor.fetchone())["author"] == ""
         cursor = await storage.db.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table' "
             "AND name IN ('subscribers', 'keywords')"

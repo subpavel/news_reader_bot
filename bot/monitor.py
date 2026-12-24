@@ -14,6 +14,7 @@ import certifi
 
 from .config import AppSettings, SourceConfig
 from .keywords import KeywordMatcher, read_keyword_lines
+from .mentions_log import MentionsLog
 from .models import NewsItem
 from .notifier import Notifier
 from .sources import BaseSource, SourceError, TelegramSource, build_source
@@ -47,13 +48,21 @@ class SourceInstance:
 class Monitor:
     """Опрашивает источники пользователей, фильтрует их словами и шлёт уведомления."""
 
-    def __init__(self, settings: AppSettings, storage: Storage, notifier: Notifier) -> None:
+    def __init__(
+        self,
+        settings: AppSettings,
+        storage: Storage,
+        notifier: Notifier,
+        mentions_log: MentionsLog | None = None,
+    ) -> None:
         self.settings = settings
         self.storage = storage
         self.notifier = notifier
+        self.mentions_log = mentions_log
         self._matchers: dict[int, KeywordMatcher] = {}
         self._instances: dict[str, SourceInstance] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._bg_tasks: set[asyncio.Task[None]] = set()
         self._session: aiohttp.ClientSession | None = None
         self._stop = asyncio.Event()
         self._locks: dict[str, asyncio.Lock] = {}
@@ -118,6 +127,11 @@ class Monitor:
         if self._tasks:
             await asyncio.gather(*self._tasks.values(), return_exceptions=True)
         self._tasks.clear()
+        for task in list(self._bg_tasks):
+            task.cancel()
+        if self._bg_tasks:
+            await asyncio.gather(*list(self._bg_tasks), return_exceptions=True)
+        self._bg_tasks.clear()
         self._instances.clear()
         if self._session is not None:
             await self._session.close()
@@ -266,16 +280,87 @@ class Monitor:
             )
             return sent
 
+    def _spawn(self, coro) -> None:
+        """Фоновая задача с хранением ссылки, чтобы её не собрал GC."""
+        task = asyncio.create_task(coro)
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
     def _fail(self, instance: SourceInstance, reason: str) -> None:
         self._last_result[instance.key] = f"ошибка: {reason}"
         logger.warning("Источник %s недоступен: %s", instance.key, reason)
-        asyncio.create_task(
+        self._spawn(
             self.storage.record_poll(
                 self.stats_key(instance), ok=False, fetched=0, matched=0, error=reason
             )
         )
 
     # --- фильтрация и уведомления -------------------------------------
+
+    async def _match(self, matcher: KeywordMatcher, text: str) -> list[str]:
+        """Проверка слов в отдельном потоке с таймаутом — regex не блокирует цикл."""
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(matcher.match, text), timeout=2.0
+            )
+        except asyncio.TimeoutError:
+            logger.warning("Проверка ключевых слов заняла больше 2 с — материал пропущен")
+            return []
+        except Exception:  # pragma: no cover
+            logger.exception("Ошибка проверки ключевых слов")
+            return []
+
+    async def _write_mention(self, item: NewsItem, hits: list[str]) -> None:
+        if not hits or self.mentions_log is None:
+            return
+        try:
+            await self.mentions_log.write(item, hits)
+        except Exception:  # pragma: no cover
+            logger.exception("Не удалось записать упоминание в файл-лог")
+
+    async def _notify_item(self, user_id: int, item: NewsItem) -> int:
+        """Отправляет уведомление с учётом дедупликации и возраста материала."""
+        if not item.matched:
+            return 0
+        if not await self.storage.is_bot_started(user_id):
+            # Пользователь ещё не открывал чат с ботом — оставляем в очереди.
+            return 0
+        title_hash: str | None = None
+        if self.settings.dedupe_by_title and len(item.title.strip()) >= 15:
+            title_hash = make_title_hash(item.title)
+            if await self.storage.is_title_seen(user_id, title_hash):
+                await self.storage.mark_notified(user_id, item.source_id, item.uid)
+                return 0
+        age = item.age_hours()
+        if age is not None and age > self.settings.max_item_age_hours:
+            await self.storage.mark_notified(user_id, item.source_id, item.uid)
+            return 0
+        delivered = await self.notifier.notify(item, user_id)
+        if not delivered:
+            return 0
+        await self.storage.mark_notified(user_id, item.source_id, item.uid)
+        if title_hash is not None and self.settings.dedupe_by_title:
+            await self.storage.mark_title_seen(user_id, title_hash)
+        self._notifications_total += 1
+        return 1
+
+    async def _flush_pending(self, user_id: int, limit: int) -> int:
+        """Досылает совпадения, не отправленные из-за лимита или сбоя."""
+        if limit <= 0:
+            return 0
+        try:
+            rows = await self.storage.pending_notifications(
+                limit=limit * 3, user_id=user_id
+            )
+        except Exception:  # pragma: no cover
+            logger.exception("Не удалось прочитать очередь уведомлений")
+            return 0
+        sent = 0
+        for row in rows:
+            if sent >= limit:
+                break
+            sent += await self._notify_item(user_id, self._row_to_item(row))
+        return sent
 
     async def _process_items(
         self, instance: SourceInstance, items: list[NewsItem]
@@ -288,12 +373,15 @@ class Monitor:
 
         sent = 0
         matched = 0
+        # Сначала досылаем накопившуюся очередь, чтобы новые материалы не
+        # вытесняли старые неотправленные совпадения.
+        sent += await self._flush_pending(user_id, self.settings.max_notifications_per_poll)
         newest_first = sorted(items, key=lambda item: item.published_at or now, reverse=True)
         for item in newest_first:
             if await self.storage.post_exists(user_id, item.source_id, item.uid):
                 continue
 
-            hits = matcher.match(item.search_text())
+            hits = await self._match(matcher, item.search_text())
             age = item.age_hours(now)
 
             should_notify = bool(hits)
@@ -309,29 +397,26 @@ class Monitor:
             await self.storage.save_post(
                 user_id, item, hits, search_text=matcher.lemmatize(item.search_text())
             )
+            if not hits:
+                continue
+            matched += 1
+            await self._write_mention(item, hits)
+
             if not should_notify:
+                # Базовый/устаревший материал: не ставим в очередь уведомлений.
+                await self.storage.mark_notified(user_id, item.source_id, item.uid)
                 continue
 
-            if self.settings.dedupe_by_title and len(item.title.strip()) >= 15:
-                title_hash = make_title_hash(item.title)
-                if await self.storage.is_title_seen(user_id, title_hash):
-                    continue
-                await self.storage.mark_title_seen(user_id, title_hash)
-
             item.matched = hits
-            matched += 1
             if sent >= self.settings.max_notifications_per_poll:
                 logger.warning(
-                    "Пользователь %s: достигнут лимит уведомлений за цикл (%d)",
+                    "Пользователь %s: достигнут лимит уведомлений за цикл (%d), "
+                    "остальные будут отправлены в следующем цикле",
                     user_id,
                     self.settings.max_notifications_per_poll,
                 )
                 continue
-            delivered = await self.notifier.notify(item, user_id)
-            if delivered:
-                await self.storage.mark_notified(user_id, item.source_id, item.uid)
-                sent += 1
-                self._notifications_total += 1
+            sent += await self._notify_item(user_id, item)
 
         if not baseline_done:
             await self.storage.set_state(baseline_key, "1")
@@ -348,6 +433,7 @@ class Monitor:
         text: str,
         date: datetime | None,
         username: str | None,
+        author: str = "",
     ) -> int:
         """Обрабатывает сообщение чата для всех пользователей, следящих за ним."""
         if not text.strip():
@@ -369,25 +455,25 @@ class Monitor:
                 text=text,
                 date=date,
                 username=username,
+                author=author,
             )
             if await self.storage.post_exists(user_id, item.source_id, item.uid):
                 continue
             matcher = await self.matcher_for(user_id)
-            hits = matcher.match(item.search_text())
+            hits = await self._match(matcher, item.search_text())
             await self.storage.save_post(
                 user_id, item, hits, search_text=matcher.lemmatize(item.search_text())
             )
             if not hits:
                 continue
             item.matched = hits
-            delivered = await self.notifier.notify(item, user_id)
-            if delivered:
-                await self.storage.mark_notified(user_id, item.source_id, item.uid)
-                self._notifications_total += 1
-                notified += 1
+            await self._write_mention(item, hits)
             await self.storage.record_poll(
                 self.stats_key(instance), ok=True, fetched=1, matched=1
             )
+            notified += await self._notify_item(user_id, item)
+            # Досылаем то, что ранее не ушло из-за лимита/сбоя (для чатов без опросов).
+            await self._flush_pending(user_id, 1)
         return notified
 
     # --- дневная сводка и поиск -----------------------------------------
@@ -402,6 +488,7 @@ class Monitor:
             uid=str(row["uid"]),
             title=str(row.get("title") or ""),
             text=str(row.get("text") or ""),
+            author=str(row.get("author") or ""),
             url=row.get("url"),  # type: ignore[arg-type]
             published_at=published,
             matched=list(row.get("matched") or []),  # type: ignore[arg-type]
@@ -419,21 +506,41 @@ class Monitor:
 
         session = self._session
         if session is not None:
-            for instance in list(self._instances.values()):
-                if instance.user_id != user_id or isinstance(instance.source, TelegramSource):
-                    continue
+            targets = [
+                instance
+                for instance in list(self._instances.values())
+                if instance.user_id == user_id
+                and not isinstance(instance.source, TelegramSource)
+            ]
+
+            async def fetch_one(
+                instance: SourceInstance,
+            ) -> tuple[SourceInstance, list[NewsItem] | None]:
                 try:
-                    fetched = await asyncio.wait_for(instance.source.fetch(session), timeout=40)
+                    fetched = await asyncio.wait_for(
+                        instance.source.fetch(session), timeout=40
+                    )
+                    return instance, fetched
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    logger.warning("Сводка: источник %s недоступен: %s", instance.cfg.id, exc)
+                    logger.warning(
+                        "Сводка: источник %s недоступен: %s", instance.cfg.id, exc
+                    )
+                    return instance, None
+
+            results: list[tuple[SourceInstance, list[NewsItem] | None]] = []
+            if targets:
+                results = await asyncio.gather(*(fetch_one(i) for i in targets))
+
+            for instance, fetched in results:
+                if not fetched:
                     continue
                 for item in fetched:
                     age = item.age_hours()
                     if age is None or age > hours:
                         continue
-                    hits = matcher.match(item.search_text())
+                    hits = await self._match(matcher, item.search_text())
                     if not hits:
                         continue
                     item.matched = hits

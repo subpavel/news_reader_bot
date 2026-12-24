@@ -58,6 +58,8 @@ class Notifier:
                 published = published.replace(tzinfo=timezone.utc)
             source_line += f" · {published.astimezone(self._tz):%d.%m.%Y %H:%M}"
         parts.append(source_line)
+        if item.author:
+            parts.append(f"Автор: {html.escape(item.author[:200])}")
 
         if item.title:
             parts.append("")
@@ -123,10 +125,11 @@ class Notifier:
                 snippet = snippet or "(без текста)"
                 escaped = html.escape(snippet)
                 body = f'<a href="{html.escape(url, quote=True)}">{escaped}</a>' if url else escaped
-            block = (
-                f"{index}. {body}\n"
-                f"   {html.escape(item.source_title)} · {self._local_time(item.published_at)}"
-            )
+            meta = html.escape(item.source_title)
+            if item.author:
+                meta += " · " + html.escape(item.author[:120])
+            meta += " · " + self._local_time(item.published_at)
+            block = f"{index}. {body}\n   {meta}"
             if show_matches and item.matched:
                 block += "\n   🎯 " + html.escape("; ".join(item.matched[:3]))
             blocks.append(block)
@@ -158,6 +161,9 @@ class Notifier:
 
     async def notify(self, item: NewsItem, user_id: int) -> int:
         """Отправляет уведомление лично пользователю (в его чат с ботом)."""
+        if not await self.storage.is_bot_started(user_id):
+            logger.info("Пользователь %s ещё не открывал чат с ботом — уведомление отложено", user_id)
+            return 0
         return 1 if await self.send_text(user_id, self.format_item(item)) else 0
 
     async def send_text(self, chat_id: int, text: str) -> bool:
@@ -180,12 +186,20 @@ class Notifier:
                 except Exception as retry_exc:  # pragma: no cover - сетевые сбои
                     logger.error("Не удалось отправить сообщение в %s: %s", chat_id, retry_exc)
                     return False
-            except TelegramForbiddenError:
-                logger.warning(
-                    "Пользователь %s заблокировал бота — уведомления поставлены на паузу",
-                    chat_id,
-                )
-                await self.storage.set_user_paused(chat_id, True)
+            except TelegramForbiddenError as exc:
+                message = str(exc).lower()
+                if "blocked" in message or "deactivated" in message:
+                    logger.warning(
+                        "Пользователь %s заблокировал бота — уведомления поставлены на паузу",
+                        chat_id,
+                    )
+                    await self.storage.set_user_paused(chat_id, True)
+                else:
+                    # Например, «bot can't initiate conversation with a user»:
+                    # пользователь ещё не открывал чат, пауза не нужна.
+                    logger.info(
+                        "Telegram запретил отправку в %s (%s)", chat_id, exc
+                    )
                 return False
             except TelegramBadRequest as exc:
                 logger.error("Некорректный запрос для чата %s: %s", chat_id, exc)

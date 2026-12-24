@@ -244,6 +244,13 @@ class AppSettings(BaseModel):
     http_timeout: int = 30
     user_agent: str = DEFAULT_USER_AGENT
 
+    # Режим без Telegram-бота: сборщик и веб-кабинет работают без токена.
+    enable_telegram: bool = True
+    # Пустой список — бот открыт всем; иначе только этим user_id.
+    allowed_user_ids: list[int] = Field(default_factory=list)
+    mentions_log_path: str = "data/mentions.jsonl"
+    mentions_csv_path: str = "data/mentions.csv"
+
     keywords: KeywordSettings = Field(default_factory=KeywordSettings)
     telegram: TelegramSettings = Field(default_factory=TelegramSettings)
     sources: list[SourceConfig] = Field(default_factory=list)
@@ -274,6 +281,21 @@ class AppSettings(BaseModel):
         return self.resolve_path(self.database_path)
 
     @property
+    def mentions_log_file(self) -> Path:
+        return self.resolve_path(self.mentions_log_path)
+
+    @property
+    def mentions_csv_file(self) -> Path:
+        return self.resolve_path(self.mentions_csv_path)
+
+    @property
+    def is_user_allowed(self) -> bool:
+        return not self.allowed_user_ids
+
+    def user_allowed(self, user_id: int) -> bool:
+        return not self.allowed_user_ids or user_id in self.allowed_user_ids
+
+    @property
     def enabled_sources(self) -> list[SourceConfig]:
         return [source for source in self.sources if source.enabled]
 
@@ -296,6 +318,23 @@ def _read_env_file(path: Path) -> dict[str, str]:
         if key:
             values[key] = value
     return values
+
+
+def _as_bool(value: str | None, default: bool = False) -> bool:
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "y", "on", "да"}
+
+
+def _as_int_list(value: str | None) -> list[int]:
+    if not value:
+        return []
+    ids: list[int] = []
+    for part in value.replace(";", ",").split(","):
+        part = part.strip()
+        if part.lstrip("-").isdigit():
+            ids.append(int(part))
+    return ids
 
 
 def _apply_env_overrides(raw: dict[str, Any]) -> dict[str, Any]:
@@ -323,6 +362,14 @@ def _apply_env_overrides(raw: dict[str, Any]) -> dict[str, Any]:
         raw["poll_interval_sec"] = int(env["POLL_INTERVAL_SEC"])
     if env.get("KEYWORDS_FILE"):
         keywords["file"] = env["KEYWORDS_FILE"]
+    if env.get("ENABLE_TELEGRAM") is not None:
+        raw["enable_telegram"] = _as_bool(env.get("ENABLE_TELEGRAM"), True)
+    if env.get("ALLOWED_USER_IDS") is not None:
+        raw["allowed_user_ids"] = _as_int_list(env.get("ALLOWED_USER_IDS"))
+    if env.get("MENTIONS_LOG_PATH"):
+        raw["mentions_log_path"] = env["MENTIONS_LOG_PATH"]
+    if env.get("MENTIONS_CSV_PATH"):
+        raw["mentions_csv_path"] = env["MENTIONS_CSV_PATH"]
     raw["telegram"] = telegram
     raw["keywords"] = keywords
     return raw
@@ -352,10 +399,10 @@ def load_settings(
     except ValidationError as exc:
         raise ConfigError(f"некорректная конфигурация {path}:\n{exc}") from exc
 
-    if require_token and not settings.telegram.token:
+    if require_token and settings.enable_telegram and not settings.telegram.token:
         raise ConfigError(
             "не задан токен бота: укажите TG_BOT_TOKEN в файле .env "
-            "(шаблон — .env.example)"
+            "(шаблон — .env.example) или выключите бота: ENABLE_TELEGRAM=false"
         )
     if not settings.sources:
         raise ConfigError("в конфигурации нет ни одного источника")

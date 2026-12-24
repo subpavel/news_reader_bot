@@ -11,7 +11,7 @@ services:
     environment:
       CONFIG_PATH: /app/config/config.yaml
       DATABASE_PATH: /app/data/bot.sqlite3
-      TZ: Europe/Moscow
+      TZ: ${TZ:-Europe/Moscow}
 
     volumes:
       # config — для правок config.yaml; data — файлы SQLite (база и WAL).

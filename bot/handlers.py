@@ -9,7 +9,7 @@ import math
 import time
 import urllib.parse
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from aiogram import BaseMiddleware, Bot, F, Router
@@ -17,6 +17,7 @@ from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
+    BufferedInputFile,
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -30,6 +31,7 @@ from .keywords import KeywordMatcher
 from .models import NewsItem
 from .monitor import Monitor
 from .notifier import Notifier
+from .report import detail_rows_csv
 from .sources import message_text
 from .storage import Storage, utcnow
 
@@ -70,9 +72,15 @@ class SourceStates(StatesGroup):
 class UserTracker(BaseMiddleware):
     """Сохраняет пользователя и выдаёт ему дефолтные слова/источники при первом событии."""
 
-    def __init__(self, storage: Storage, monitor: Monitor) -> None:
+    def __init__(
+        self,
+        storage: Storage,
+        monitor: Monitor,
+        allowed_user_ids: list[int] | None = None,
+    ) -> None:
         self.storage = storage
         self.monitor = monitor
+        self.allowed_user_ids = set(allowed_user_ids or [])
 
     async def __call__(
         self,
@@ -81,6 +89,22 @@ class UserTracker(BaseMiddleware):
         data: dict[str, Any],
     ) -> Any:
         user = getattr(event, "from_user", None)
+        if (
+            self.allowed_user_ids
+            and user is not None
+            and int(getattr(user, "id", 0)) not in self.allowed_user_ids
+        ):
+            logger.warning("Доступ запрещён пользователю %s", getattr(user, "id", "?"))
+            try:
+                if isinstance(event, CallbackQuery):
+                    await event.answer("Доступ ограничен.", show_alert=True)
+                else:
+                    answer = getattr(event, "answer", None)
+                    if answer is not None:
+                        await answer("Доступ ограничен.")
+            except Exception:  # pragma: no cover
+                pass
+            return None
         # Отрицательные id — каналы, их в пользователи не записываем.
         if user is not None and int(getattr(user, "id", 0)) > 0:
             try:
@@ -186,6 +210,12 @@ def parse_source_argument(argument: str) -> SourceConfig:
     if "t.me/" in lowered:
         tail = value[lowered.index("t.me/") + len("t.me/"):]
         tail = tail.split("?", 1)[0].strip("/")
+        if tail.startswith("+") or tail.lower().startswith(("joinchat/", "c/")):
+            raise ValueError(
+                "приватные и инвайт-ссылки (t.me/+…, t.me/joinchat/…, t.me/c/…) "
+                "не поддерживаются: добавьте бота в чат и импортируйте источник "
+                "типа telegram с chat_id"
+            )
         if tail.startswith("s/"):
             tail = tail[2:]
         username = tail.lstrip("@")
@@ -623,6 +653,9 @@ def build_router(ctx: BotContext) -> Router:
         user_id = _uid(message)
         if user_id is None:
             return
+        if message.chat.type == "private":
+            # Пользователь открыл личный чат: можно писать первым, пауза снята.
+            await ctx.storage.set_bot_started(user_id)
         stats = await ctx.storage.stats(user_id)
         text = (
             "👋 <b>Мониторинг рисков для облигационеров</b>\n\n"
@@ -670,6 +703,7 @@ def build_router(ctx: BotContext) -> Router:
             "/start — приветствие и дефолтные настройки\n"
             "/status — моё состояние и последние опросы\n"
             "/digest [часы] — упоминания за сутки (можно /digest 12)\n"
+            "/export [дней] — CSV моих упоминаний за период\n"
             "/search &lt;текст&gt; — поиск по моим постам\n"
             "/mentions [текст] — последние упоминания\n"
             "/test &lt;текст&gt; — проверить текст на совпадения\n"
@@ -689,7 +723,10 @@ def build_router(ctx: BotContext) -> Router:
         if user_id is None:
             return
         await ctx.monitor.set_paused(user_id, True)
-        await message.answer("⏸ Уведомления остановлены. Включить снова: /resume")
+        await message.answer(
+            "⏸ Уведомления остановлены — это пауза, бот продолжает работать. "
+            "Включить снова: /resume"
+        )
 
     @router.message(Command("id"))
     async def cmd_id(message: Message) -> None:
@@ -806,6 +843,40 @@ def build_router(ctx: BotContext) -> Router:
         await notice.edit_text(messages[0])
         for extra in messages[1:]:
             await message.answer(extra)
+
+    # --- экспорт упоминаний ---------------------------------------------
+
+    @router.message(Command("export"))
+    async def cmd_export(message: Message, command: CommandObject) -> None:
+        user_id = _uid(message)
+        if user_id is None:
+            return
+        argument = (command.args or "").strip().lower()
+        days = 30
+        if argument:
+            raw = argument.rstrip("dд")
+            if raw.isdigit():
+                days = int(raw)
+            else:
+                await message.answer("Использование: /export [дней]. Например: /export 7")
+                return
+        days = max(1, min(days, 365))
+        since = utcnow() - timedelta(days=days)
+        rows = await ctx.storage.matches_for_report(since, user_id=user_id)
+        if not rows:
+            await message.answer(f"За {days} дн. упоминаний нет — экспортировать нечего.")
+            return
+        total = len(rows)
+        limit = 5000
+        rows = rows[:limit]
+        content = detail_rows_csv(rows, ctx.settings.timezone)
+        caption = f"Упоминания за {days} дн.: {total}"
+        if total > limit:
+            caption += f" (в файл попали первые {limit})"
+        await message.answer_document(
+            BufferedInputFile(content, filename=f"mentions_{user_id}_{days}d.csv"),
+            caption=caption,
+        )
 
     # --- поиск по сохранённым постам ----------------------------------
 
@@ -1210,6 +1281,14 @@ def build_router(ctx: BotContext) -> Router:
         text = message_text(message)
         if not text:
             return
+        user = message.from_user
+        author = ""
+        if user is not None and not user.is_bot:
+            author = " ".join(
+                part for part in (user.first_name, user.last_name) if part
+            ).strip() or (user.username or "")
+        if not author:
+            author = message.chat.title or message.chat.full_name or ""
         await ctx.monitor.handle_chat_message(
             chat_id=message.chat.id,
             chat_title=message.chat.title or message.chat.full_name or "",
@@ -1217,6 +1296,7 @@ def build_router(ctx: BotContext) -> Router:
             text=text,
             date=message.date,
             username=message.chat.username,
+            author=author,
         )
 
     @router.channel_post()

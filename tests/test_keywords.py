@@ -81,3 +81,13 @@ def test_lemmatize_for_search(keywords_file: Path) -> None:
         "эмитент",
     ]
     assert matcher.lemmatize("ФНС арестовала счета") == "фнс арестовать счёт"
+
+def test_regex_length_and_count_limits() -> None:
+    long_regex = "re:" + "a" * 600
+    entries = [long_regex, "АВО"] + [f"re:x{index}" for index in range(60)]
+    matcher = KeywordMatcher(entries=entries)
+    labels = matcher.labels()
+    assert long_regex not in labels
+    regex_labels = [label for label in labels if label.startswith("re:")]
+    assert len(regex_labels) == 50
+    assert "АВО" in labels

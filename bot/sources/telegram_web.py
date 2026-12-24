@@ -87,6 +87,7 @@ class TelegramWebSource(BaseSource):
             uid=f"{self.username}/{post_id}",
             title="",
             text=text[:8000],
+            author=channel_title,
             url=link,
             published_at=published,
         )

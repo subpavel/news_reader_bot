@@ -16,6 +16,7 @@ class NewsItem:
     uid: str
     title: str = ""
     text: str = ""
+    author: str = ""
     url: str | None = None
     published_at: datetime | None = None
     matched: list[str] = field(default_factory=list)

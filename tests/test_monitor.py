@@ -5,9 +5,10 @@ import pytest
 
 from bot.config import AppSettings, SourceConfig
 from bot.keywords import KeywordMatcher
+from bot.mentions_log import MentionsLog
 from bot.models import NewsItem
 from bot.monitor import Monitor, SourceInstance
-from bot.storage import Storage
+from bot.storage import Storage, make_title_hash
 
 
 class FakeNotifier:
@@ -84,6 +85,7 @@ async def test_first_poll_is_silent_baseline(workdir: Path, keywords_file: Path)
         notifier = FakeNotifier()
         monitor = Monitor(settings, storage, notifier)
         await storage.touch_user(1)
+        await storage.set_bot_started(1)
         await storage.add_keyword(1, "дефолт")
 
         fresh = make_item(uid="1", title="дефолт провела встречу", age_hours=2)
@@ -113,6 +115,7 @@ async def test_stale_material_is_not_notified(workdir: Path, keywords_file: Path
         notifier = FakeNotifier()
         monitor = Monitor(settings, storage, notifier)
         await storage.touch_user(1)
+        await storage.set_bot_started(1)
         await storage.add_keyword(1, "дефолт")
 
         await monitor._process_items(instance_for(1), [make_item(uid="base", title="Разминка")])
@@ -137,6 +140,7 @@ async def test_initial_backfill_sends_recent_history(
         notifier = FakeNotifier()
         monitor = Monitor(settings, storage, notifier)
         await storage.touch_user(1)
+        await storage.set_bot_started(1)
         await storage.add_keyword(1, "дефолт")
 
         fresh = make_item(uid="1", title="дефолт провела встречу", age_hours=2)
@@ -155,6 +159,7 @@ async def test_title_dedupe_across_sources(workdir: Path, keywords_file: Path) -
         notifier = FakeNotifier()
         monitor = Monitor(settings, storage, notifier)
         await storage.touch_user(1)
+        await storage.set_bot_started(1)
         await storage.add_keyword(1, "дефолт")
 
         title = "дефолт предложила единое окно информации на случай кризиса"
@@ -175,7 +180,9 @@ async def test_users_have_independent_keywords(workdir: Path, keywords_file: Pat
         notifier = FakeNotifier()
         monitor = Monitor(settings, storage, notifier)
         await storage.touch_user(1)
+        await storage.set_bot_started(1)
         await storage.touch_user(2)
+        await storage.set_bot_started(2)
         await storage.add_keyword(1, "дефолт")
         await storage.add_keyword(2, "арест")
 
@@ -204,6 +211,7 @@ async def test_defaults_are_seeded(workdir: Path, keywords_file: Path) -> None:
         settings = make_settings(keywords_file, sources=[default_source])
         monitor = Monitor(settings, storage, FakeNotifier())
         await storage.touch_user(1)
+        await storage.set_bot_started(1)
         await monitor.ensure_user_defaults(1)
 
         labels = await storage.keyword_labels(1)
@@ -223,6 +231,7 @@ async def test_pause_blocks_notifications(workdir: Path, keywords_file: Path) ->
         notifier = FakeNotifier()
         monitor = Monitor(settings, storage, notifier)
         await storage.touch_user(1)
+        await storage.set_bot_started(1)
         await storage.add_keyword(1, "дефолт")
         await monitor.set_paused(1, True)
 
@@ -250,6 +259,7 @@ async def test_telegram_chat_per_user(workdir: Path, keywords_file: Path) -> Non
         notifier = FakeNotifier()
         monitor = Monitor(settings, storage, notifier)
         await storage.touch_user(1)
+        await storage.set_bot_started(1)
         await storage.add_keyword(1, "дефолт")
 
         cfg = SourceConfig(
@@ -265,9 +275,12 @@ async def test_telegram_chat_per_user(workdir: Path, keywords_file: Path) -> Non
             text="дефолт эмитента обсуждают",
             date=datetime.now(timezone.utc),
             username="GoodBonds",
+            author="Иван Петров",
         )
         assert delivered == 1
         assert len(notifier.sent) == 1
+        rows = await storage.recent_posts(1, limit=1)
+        assert rows[0]["author"] == "Иван Петров"
 
         again = await monitor.handle_chat_message(
             chat_id=-100123,
@@ -289,6 +302,7 @@ async def test_collect_digest_uses_user_history(workdir: Path, keywords_file: Pa
         settings = make_settings(keywords_file)
         monitor = Monitor(settings, storage, FakeNotifier())
         await storage.touch_user(1)
+        await storage.set_bot_started(1)
         await storage.add_keyword(1, "дефолт")
         matcher = await monitor.matcher_for(1)
 
@@ -312,6 +326,7 @@ async def test_search_posts_for_user(workdir: Path, keywords_file: Path) -> None
         settings = make_settings(keywords_file)
         monitor = Monitor(settings, storage, FakeNotifier())
         await storage.touch_user(1)
+        await storage.set_bot_started(1)
         await storage.add_keyword(1, "дефолт")
         matcher = await monitor.matcher_for(1)
 
@@ -324,5 +339,134 @@ async def test_search_posts_for_user(workdir: Path, keywords_file: Path) -> None
         items = await monitor.search_posts(1, "дефолт", limit=5)
         assert [item.uid for item in items] == ["1"]
         assert await monitor.search_posts(1, "погода", matches_only=True) == []
+    finally:
+        await storage.close()
+
+class FlakyNotifier(FakeNotifier):
+    def __init__(self, fail_times: int = 0) -> None:
+        super().__init__()
+        self.fail_times = fail_times
+
+    async def notify(self, item: NewsItem, user_id: int) -> int:
+        if self.fail_times > 0:
+            self.fail_times -= 1
+            return 0
+        return await super().notify(item, user_id)
+
+
+@pytest.mark.asyncio
+async def test_notification_limit_is_lossless(workdir: Path, keywords_file: Path) -> None:
+    storage = await setup_storage(workdir)
+    try:
+        settings = make_settings(keywords_file)
+        settings.max_notifications_per_poll = 1
+        notifier = FakeNotifier()
+        monitor = Monitor(settings, storage, notifier)
+        await storage.touch_user(1)
+        await storage.set_bot_started(1)
+        await storage.add_keyword(1, "дефолт")
+
+        await monitor._process_items(instance_for(1), [make_item(uid="warm", title="Разминка")])
+        first = make_item(uid="m1", title="дефолт: важное событие недели", age_hours=0.2)
+        second = make_item(uid="m2", title="дефолт: ещё одно событие недели", age_hours=0.1)
+        await monitor._process_items(instance_for(1), [first, second])
+
+        assert len(notifier.sent) == 1
+        pending = await storage.pending_notifications(user_id=1)
+        assert len(pending) == 1
+        assert pending[0]["uid"] in {"m1", "m2"}
+        assert await storage.is_title_seen(1, make_title_hash(notifier.sent[0][1].title)) is True
+
+        # следующий цикл досылает оставшееся, даже если новых материалов нет
+        await monitor._process_items(instance_for(1), [first, second])
+        assert len(notifier.sent) == 2
+        assert await storage.pending_notifications(user_id=1) == []
+    finally:
+        await storage.close()
+
+
+@pytest.mark.asyncio
+async def test_failed_notification_is_retried(workdir: Path, keywords_file: Path) -> None:
+    storage = await setup_storage(workdir)
+    try:
+        settings = make_settings(keywords_file)
+        notifier = FlakyNotifier(fail_times=1)
+        monitor = Monitor(settings, storage, notifier)
+        await storage.touch_user(1)
+        await storage.set_bot_started(1)
+        await storage.add_keyword(1, "дефолт")
+        await monitor._process_items(instance_for(1), [make_item(uid="warm", title="Разминка")])
+
+        item = make_item(uid="m", title="дефолт: сбой при отправке", age_hours=0.1)
+        await monitor._process_items(instance_for(1), [item])
+        assert notifier.sent == []
+        assert len(await storage.pending_notifications(user_id=1)) == 1
+
+        await monitor._process_items(instance_for(1), [])
+        assert len(notifier.sent) == 1
+    finally:
+        await storage.close()
+
+
+@pytest.mark.asyncio
+async def test_not_started_user_gets_pending_after_start(
+    workdir: Path, keywords_file: Path
+) -> None:
+    storage = await setup_storage(workdir)
+    try:
+        settings = make_settings(keywords_file)
+        notifier = FakeNotifier()
+        monitor = Monitor(settings, storage, notifier)
+        await storage.touch_user(1)
+        await storage.add_keyword(1, "дефолт")
+        await monitor._process_items(instance_for(1), [make_item(uid="warm", title="Разминка")])
+
+        item = make_item(uid="m", title="дефолт: пользователь ещё не открывал чат", age_hours=0.1)
+        await monitor._process_items(instance_for(1), [item])
+        assert notifier.sent == []
+        # очередь существует, но для ещё не открывшего чат не выбирается
+        assert await storage.pending_notifications(user_id=1) == []
+
+        await storage.set_bot_started(1)
+        await monitor._process_items(instance_for(1), [])
+        assert len(notifier.sent) == 1
+    finally:
+        await storage.close()
+
+
+@pytest.mark.asyncio
+async def test_mentions_log_receives_matches_once(workdir: Path, keywords_file: Path) -> None:
+    storage = await setup_storage(workdir)
+    try:
+        settings = make_settings(keywords_file)
+        notifier = FakeNotifier()
+        log = MentionsLog(workdir / "mentions.jsonl", workdir / "mentions.csv")
+        monitor = Monitor(settings, storage, notifier, mentions_log=log)
+        for user_id in (1, 2):
+            await storage.touch_user(user_id)
+            await storage.set_bot_started(user_id)
+            await storage.add_keyword(user_id, "дефолт")
+
+        item = NewsItem(
+            source_id="src",
+            source_title="Тест",
+            source_kind="test",
+            uid="shared",
+            title="дефолт: общая новость",
+            author="Иван Петров",
+        )
+        item.published_at = datetime.now(timezone.utc) - timedelta(minutes=5)
+
+        await monitor._process_items(instance_for(1), [make_item(uid="warm1", title="Разминка")])
+        await monitor._process_items(instance_for(2), [make_item(uid="warm2", title="Разминка")])
+        await monitor._process_items(instance_for(1), [item])
+        await monitor._process_items(instance_for(2), [item])
+
+        lines = (workdir / "mentions.jsonl").read_text(encoding="utf-8").splitlines()
+        assert len(lines) == 1
+        assert "Иван Петров" in lines[0]
+        assert "дефолт" in lines[0]
+        rows = await storage.recent_posts(1, limit=1)
+        assert rows[0]["author"] == "Иван Петров"
     finally:
         await storage.close()
