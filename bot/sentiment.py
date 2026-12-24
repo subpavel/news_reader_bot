@@ -1019,6 +1019,8 @@ async def _run_reclassify(args: argparse.Namespace) -> int:
             user_id = int(row["user_id"])
             effective = await service.settings_for(user_id)
             effective = effective.model_copy(update={"sentiment_enabled": True})
+            if effective.sentiment_mode == "off":
+                effective = effective.model_copy(update={"sentiment_mode": "shadow"})
             if requested:
                 effective = effective.model_copy(
                     update={"sentiment_provider": requested}
