@@ -196,7 +196,13 @@ def create_app(settings: AppSettings | None = None, *, storage: Storage | None =
         )
 
     def safe_next(value: str | None, default: str = "/") -> str:
-        if value and value.startswith("/") and not value.startswith("//"):
+        if (
+            value
+            and value.startswith("/")
+            and not value.startswith("//")
+            and "\\" not in value
+            and not any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+        ):
             return value
         return default
 
@@ -269,6 +275,8 @@ def create_app(settings: AppSettings | None = None, *, storage: Storage | None =
     @app.post("/login", response_class=HTMLResponse)
     async def login_submit(request: Request):
         form = await request.form()
+        if not verify_csrf(request, str(form.get("csrf") or "")):
+            return HTMLResponse("Ошибка CSRF-токена", status_code=400)
         username = str(form.get("username") or "").strip()
         password = str(form.get("password") or "")
         next_url = safe_next(str(form.get("next") or request.query_params.get("next") or "/"))

@@ -180,3 +180,28 @@ async def test_report_deduplicates_shared_posts_across_users(workdir: Path) -> N
         assert personal["total_count"] == 1
     finally:
         await storage.close()
+
+
+@pytest.mark.parametrize("value", ["=1+1", "+1", "-1", "@SUM(1)", "  =1+1", "\tvalue"])
+def test_spreadsheet_exports_preserve_external_values_as_text(value):
+    from openpyxl import load_workbook
+
+    row = rows_for_summary()[0]
+    row.update(source_title=value, author=value, title=value)
+    summary = build_summary([row], ["source", "author"])
+    for payload, column_ids in [
+        (summary_to_csv(summary), [0, 1]),
+        (detail_rows_csv([row]), [1, 2, 3]),
+    ]:
+        cells = list(csv.reader(io.StringIO(payload.decode("utf-8-sig")), delimiter=";"))[1]
+        for column in column_ids:
+            assert cells[column] == "'" + value
+    for payload, column_ids in [
+        (summary_to_xlsx(summary), [1, 2]),
+        (detail_rows_xlsx([row]), [2, 3, 4]),
+    ]:
+        sheet = load_workbook(io.BytesIO(payload)).active
+        for column in column_ids:
+            cell = sheet.cell(2, column)
+            assert cell.value == value
+            assert cell.data_type == "s"

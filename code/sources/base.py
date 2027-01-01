@@ -48,7 +48,9 @@ async def http_get_text(
     last_error: Exception | None = None
     for attempt in range(1, attempts + 1):
         try:
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=timeout)) as response:
+            async with session.get(
+                url, timeout=aiohttp.ClientTimeout(total=timeout), headers=headers
+            ) as response:
                 if response.status >= 400:
                     raise SourceError(f"HTTP {response.status} для {url}")
                 return await response.text(errors="replace")

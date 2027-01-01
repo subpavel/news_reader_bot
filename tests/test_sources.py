@@ -324,3 +324,21 @@ def test_pulse_hashtag_source_config() -> None:
     cfg = SourceConfig(id="pulse-hashtag", type="pulse", query="#АВО")
     assert cfg.type == "pulse"
     assert cfg.query == "#АВО"
+
+
+@pytest.mark.asyncio
+async def test_http_get_text_forwards_custom_headers():
+    from unittest.mock import AsyncMock, MagicMock
+
+    from code.sources.base import http_get_text
+
+    response = MagicMock(status=200)
+    response.text = AsyncMock(return_value="feed")
+    request = MagicMock()
+    request.__aenter__ = AsyncMock(return_value=response)
+    request.__aexit__ = AsyncMock(return_value=False)
+    session = MagicMock()
+    session.get.return_value = request
+    headers = {"Accept": "application/rss+xml"}
+    assert await http_get_text(session, "https://example.com/feed", headers=headers) == "feed"
+    assert session.get.call_args.kwargs["headers"] == headers
