@@ -203,13 +203,31 @@ def summary_to_table(summary: dict[str, Any], *, note: bool = True) -> str:
     return "\n".join(lines)
 
 
+def _safe_csv_cells(cells: list[str]) -> list[str]:
+    """Keep external text inert when CSV is opened in spreadsheet software."""
+    return [
+        "'" + cell
+        if cell and (cell[0] in "\t\r\n" or cell.lstrip().startswith(("=", "+", "-", "@", "＝", "＋", "－", "＠")))
+        else cell
+        for cell in cells
+    ]
+
+
+def _append_xlsx_text(sheet: Any, cells: list[str]) -> None:
+    """Export strings as literal text, including values starting with '='."""
+    sheet.append(cells)
+    for cell in sheet[sheet.max_row]:
+        if isinstance(cell.value, str):
+            cell.data_type = "s"
+
+
 def summary_to_csv(summary: dict[str, Any]) -> bytes:
     buffer = io.StringIO()
     writer = csv.writer(buffer, delimiter=";")
     writer.writerow(_headers(summary))
     for row in summary["rows"]:
-        writer.writerow(_row_cells(summary, row))
-    writer.writerow(_row_cells(summary, summary["total"]))
+        writer.writerow(_safe_csv_cells(_row_cells(summary, row)))
+    writer.writerow(_safe_csv_cells(_row_cells(summary, summary["total"])))
     return ("\ufeff" + buffer.getvalue()).encode("utf-8")
 
 
@@ -226,8 +244,8 @@ def summary_to_xlsx(summary: dict[str, Any], *, title: str = "Отчёт") -> by
     for cell in sheet[1]:
         cell.font = Font(bold=True)
     for row in summary["rows"]:
-        sheet.append(_row_cells(summary, row))
-    sheet.append(_row_cells(summary, summary["total"]))
+        _append_xlsx_text(sheet, _row_cells(summary, row))
+    _append_xlsx_text(sheet, _row_cells(summary, summary["total"]))
     for cell in sheet[sheet.max_row]:
         cell.font = Font(bold=True)
     for column_cells in sheet.columns:
@@ -311,7 +329,7 @@ def detail_rows_csv(
     writer = csv.writer(buffer, delimiter=";")
     writer.writerow(detail_headers(include_sentiment))
     for row in rows:
-        writer.writerow(detail_cells(row, tz, include_sentiment=include_sentiment))
+        writer.writerow(_safe_csv_cells(detail_cells(row, tz, include_sentiment=include_sentiment)))
     return ("\ufeff" + buffer.getvalue()).encode("utf-8")
 
 
@@ -335,7 +353,7 @@ def detail_rows_xlsx(
     for cell in sheet[1]:
         cell.font = Font(bold=True)
     for row in rows:
-        sheet.append(detail_cells(row, tz, include_sentiment=include_sentiment))
+        _append_xlsx_text(sheet, detail_cells(row, tz, include_sentiment=include_sentiment))
     for column_cells in sheet.columns:
         width = max(len(str(cell.value or "")) for cell in column_cells)
         sheet.column_dimensions[column_cells[0].column_letter].width = min(

@@ -81,9 +81,16 @@ async def seed_storage(settings: AppSettings) -> Storage:
     return storage
 
 
+def submit_login(client: TestClient, *, data: dict, **kwargs):
+    page = client.get("/login")
+    csrf = re.search(r'name="csrf" value="([^"]+)"', page.text)
+    assert csrf is not None
+    return client.post("/login", data={**data, "csrf": csrf.group(1)}, **kwargs)
+
+
 def login(client: TestClient) -> None:
-    response = client.post(
-        "/login",
+    response = submit_login(
+        client,
         data={"username": "admin", "password": "secret", "next": "/"},
         follow_redirects=False,
     )
@@ -272,8 +279,8 @@ async def test_default_admin_login_and_password_change(
     try:
         app = create_app(settings, storage=storage)
         with TestClient(app) as client:
-            page = client.post(
-                "/login",
+            page = submit_login(
+                client,
                 data={"username": "admin", "password": "admin", "next": "/settings"},
             )
             assert page.status_code == 200
@@ -298,13 +305,13 @@ async def test_default_admin_login_and_password_change(
         # Перезапуск не должен возвращать пароль по умолчанию.
         app2 = create_app(settings, storage=storage)
         with TestClient(app2) as client:
-            bad = client.post(
-                "/login",
+            bad = submit_login(
+                client,
                 data={"username": "admin", "password": "admin", "next": "/"},
             )
             assert bad.status_code == 401
-            good = client.post(
-                "/login",
+            good = submit_login(
+                client,
                 data={
                     "username": "admin",
                     "password": "newpassword123",
@@ -459,8 +466,8 @@ async def test_registration_and_personal_settings(
                 "/logout", data={"csrf": delete_csrf}, follow_redirects=False
             )
             assert logout.status_code == 303
-            login = client.post(
-                "/login",
+            login = submit_login(
+                client,
                 data={"username": "newuser", "password": "password123", "next": "/settings"},
                 follow_redirects=True,
             )
@@ -650,5 +657,23 @@ async def test_journal_prefers_viewer_copy_with_own_sentiment(
         assert rows1[0]["sentiment"] == "positive"
         assert rows2[0]["sentiment"] == "negative"
         assert rows0[0]["sentiment"] == "positive"  # каноническая (первая) копия
+    finally:
+        await storage.close()
+
+
+@pytest.mark.asyncio
+async def test_login_rejects_missing_csrf_and_unsafe_next(workdir, keywords_file):
+    settings = make_settings(keywords_file, workdir)
+    storage = await seed_storage(settings)
+    try:
+        with TestClient(create_app(settings, storage=storage)) as client:
+            credentials = {"username": "admin", "password": "secret"}
+            assert client.post("/login", data=credentials, follow_redirects=False).status_code == 400
+            response = submit_login(
+                client, data={**credentials, "next": "/\\example.invalid"},
+                follow_redirects=False,
+            )
+            assert response.status_code == 303
+            assert response.headers["location"] == "/"
     finally:
         await storage.close()

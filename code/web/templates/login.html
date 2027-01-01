@@ -14,6 +14,7 @@
     {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
     <form method="post" action="/login">
       <input type="hidden" name="next" value="{{ next }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
       <label>Логин
         <input type="text" name="username" autocomplete="username" required autofocus>
       </label>
